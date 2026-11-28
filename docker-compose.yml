@@ -21,7 +21,11 @@ services:
       - redis
     volumes:
       - api-data:/srv/data
-      - streams:/srv/streams
+      # Куда качаются фильмы/сериалы. По умолчанию — docker named volume (внутри Docker).
+      # Чтобы скачивать на СВОЙ диск: в файле .env рядом с этим compose задайте
+      #   NNIR_STREAMS_DIR=/путь/к/диску
+      # (например /mnt/video/nnir) — и диск смонтируется в контейнер как /srv/streams.
+      - ${NNIR_STREAMS_DIR:-streams}:/srv/streams
     restart: unless-stopped
 
   web:
