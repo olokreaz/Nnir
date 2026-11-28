@@ -8,6 +8,7 @@ import { FavoritesService } from '../../services/favorites.service';
 import { CommentsService } from '../../services/comments.service';
 import { WatchHistoryService } from '../../services/watch-history.service';
 import { AuthService } from '../../services/auth.service';
+import { OrdersService, Order } from '../../services/orders.service';
 import { TitleCardComponent } from '../../components/title-card/title-card';
 import { Comment } from '../../models/comment';
 import { CATEGORY_LABELS, Title, TorrentResult } from '../../models/title';
@@ -42,6 +43,9 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   // переключатель виден всегда, список подгружается при клике.
   protected readonly torrents = signal<TorrentResult[] | null>(null);
   protected readonly torrentsLoading = signal(false);
+  // Заказ «Где скачать → Заказать»: id созданного заказа / флаг процесса.
+  protected readonly ordering = signal(false);
+  protected readonly myOrder = signal<Order | null>(null);
 
   private id = '';
   private readonly subs = new Subscription();
@@ -54,6 +58,7 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   private history = inject(WatchHistoryService);
   private auth = inject(AuthService);
   private http = inject(HttpClient);
+  private ordersSvc = inject(OrdersService);
 
   ngOnInit(): void {
     this.subs.add(
@@ -152,6 +157,27 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
         switchMap(() => of<Title[]>([])),
       ).subscribe(),
     );
+  }
+
+  /** «Заказать»: поставить тайтл в очередь скачивания. */
+  order(): void {
+    if (this.ordering() || this.myOrder() || !this.id) return;
+    this.ordering.set(true);
+    this.subs.add(
+      this.ordersSvc.order(this.id).subscribe((o) => {
+        this.ordering.set(false);
+        if (o) {
+          this.myOrder.set(o);
+          this.ordersSvc.remember(o);
+        }
+      }),
+    );
+  }
+
+  /** Открыть трейлер (поиск на YouTube по названию). */
+  trailerUrl(): string {
+    const q = encodeURIComponent(`${this.title()?.title ?? ''} трейлер`);
+    return `https://www.youtube.com/results?search_query=${q}`;
   }
 
   ngOnDestroy(): void {

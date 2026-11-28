@@ -19,6 +19,7 @@ services:
       - redis
     volumes:
       - api-data:/srv/data
+      - streams:/srv/streams
     restart: unless-stopped
 
   web:
@@ -32,3 +33,4 @@ services:
 
 volumes:
   api-data:
+  streams:

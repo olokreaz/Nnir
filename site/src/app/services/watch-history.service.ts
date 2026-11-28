@@ -42,12 +42,25 @@ export class WatchHistoryService {
 
     const list = this.progress$.getValue();
     const rest = list.filter((w) => w.titleId !== titleId);
-    const next = [{ titleId, progress, updatedAt: new Date().toISOString() }, ...rest].slice(0, 8);
+    const next = [{ titleId, progress, episode: 1, position: 0, duration: 0, updatedAt: new Date().toISOString() }, ...rest].slice(0, 8);
     this.progress$.next(next);
 
     return this.http
       .post<void>('/api/watch', { titleId, progress })
       .pipe(apiErrors(), map(() => undefined));
+  }
+
+  /** Точная позиция из плеера: серия + секунда видео + длительность. */
+  savePosition(titleId: string, episode: number, position: number, duration: number): void {
+    if (!this.tokens.get()) return;
+    const pct = duration > 0 ? Math.min(100, Math.round((position / duration) * 100)) : 0;
+    const list = this.progress$.getValue();
+    const rest = list.filter((w) => w.titleId !== titleId);
+    this.progress$.next([{ titleId, progress: pct, episode, position, duration, updatedAt: new Date().toISOString() }, ...rest].slice(0, 8));
+    this.http
+      .post<void>('/api/watch', { titleId, progress: pct, episode, position, duration })
+      .pipe(apiErrors())
+      .subscribe();
   }
 
   /** Тайтлы из истории (id + прогресс), свежие сверху. */

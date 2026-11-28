@@ -1,0 +1,268 @@
+# Очередь загрузок и торрент-движок (aria2 RPC).
+#
+# Поток «Заказать» для авторизованного пользователя:
+#   1. POST /api/orders?title_id=… — берём лучшую magnet-ссылку из трекерного
+#      поиска (search_all_trackers), создаём заказ в БД (status='queued').
+#   2. Постоянный aria2-демон (JSON-RPC, порт 6801) запускается при старте api.
+#      Воркер идёт по очереди, шлёт addUri и опрашивает tellStatus — честный
+#      прогресс (сид-размер, скорость, число пиров).
+#   3. По завершении генерируется превью-кадр (ffmpeg), заказ -> 'ready',
+#      файл отдаётся через GET /api/stream/{id} (Range-поддержка для HTML5).
+#
+# Скачанные файлы живут в /srv/streams/<order_id>/ (volume streams).
+# aria2 демон слушает ТОЛЬКО внутри контейнера (127.0.0.1), наружу не торчит.
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import urllib.request
+
+STREAMS_DIR = Path(os.environ.get("NNIR_STREAMS", "/srv/streams"))
+RPC_URL = os.environ.get("NNIR_ARIA2_RPC", "http://127.0.0.1:6801/jsonrpc")
+
+QUEUED = "queued"
+DOWNLOADING = "downloading"
+READY = "ready"
+ERROR = "error"
+
+ORDER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS downloads (
+    id         TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL,
+    title_id   TEXT NOT NULL,
+    episode    INTEGER NOT NULL DEFAULT 1,   -- серия (для сериалов)
+    source     TEXT NOT NULL DEFAULT '',     -- трекер
+    magnet     TEXT NOT NULL DEFAULT '',     -- magnet-ссылка
+    title      TEXT NOT NULL DEFAULT '',     -- человекочитаемое имя раздачи
+    status     TEXT NOT NULL DEFAULT 'queued',
+    progress   REAL NOT NULL DEFAULT 0,      -- 0..1
+    file_path  TEXT NOT NULL DEFAULT '',
+    file_size  INTEGER NOT NULL DEFAULT 0,
+    preview    TEXT NOT NULL DEFAULT '',     -- относительный путь к превью-кадру
+    error      TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def open_db(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(ORDER_SCHEMA)
+    return conn
+
+
+# --------------------------------------------------------------------------- #
+#  aria2 JSON-RPC (синхронная оболочка — вызывается через asyncio.to_thread)
+# --------------------------------------------------------------------------- #
+
+def _rpc(method: str, params: list[Any]) -> dict:
+    # aria2-демон защищён secret'ом (--rpc-secret=nnir): токен идёт первым параметром.
+    params = ["token:nnir"] + params
+    payload = json.dumps({"jsonrpc": "2.0", "id": "x", "method": method, "params": params}).encode()
+    req = urllib.request.Request(RPC_URL, data=payload, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    return data.get("result", {})
+
+
+def rpc_add_magnet(magnet: str, dir_path: str, gid_extra: str) -> str:
+    opts = {
+        "dir": dir_path,
+        "seed-time": "0",                 # не раздаём после скачивания
+        "max-connection-per-server": "16",
+        "split": "16",
+        "file-allocation": "none",
+    }
+    result = _rpc("aria2.addUri", [[magnet], opts])
+    return result  # gid
+
+
+def rpc_tell_status(gid: str) -> dict:
+    return _rpc("aria2.tellStatus", [gid])
+
+
+def rpc_remove(gid: str) -> None:
+    try:
+        _rpc("aria2.remove", [gid])
+    except Exception:
+        pass
+
+
+# --------------------------------------------------------------------------- #
+#  Воркер: по-одному из очереди
+# --------------------------------------------------------------------------- #
+
+class DownloadWorker:
+    def __init__(self, db_path: Path, loop: asyncio.AbstractEventLoop):
+        self.db_path = db_path
+        self.loop = loop
+        self._running = False
+
+    def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        self.loop.create_task(self._run())
+
+    def _set(self, order_id: str, status: str, **fields) -> None:
+        conn = open_db(self.db_path)
+        try:
+            sets = ["status = ?", "updated_at = ?"]
+            vals: list = [status, _now_iso()]
+            for k, v in fields.items():
+                sets.append(f"{k} = ?")
+                vals.append(v)
+            vals.append(order_id)
+            conn.execute(f"UPDATE downloads SET {', '.join(sets)} WHERE id = ?", vals)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _next_queued(self):
+        conn = open_db(self.db_path)
+        try:
+            return conn.execute(
+                "SELECT * FROM downloads WHERE status = ? ORDER BY created_at LIMIT 1", (QUEUED,)
+            ).fetchone()
+        finally:
+            conn.close()
+
+    async def _run(self) -> None:
+        while True:
+            try:
+                order = self._next_queued()
+                if order is None:
+                    await asyncio.sleep(2)
+                    continue
+                await self._process(dict(order))
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                await asyncio.sleep(2)
+
+    async def _process(self, order: dict) -> None:
+        oid = order["id"]
+        self._set(oid, DOWNLOADING, progress=0.0)
+        magnet = order.get("magnet") or ""
+        if not magnet:
+            self._set(oid, ERROR, error="нет magnet-ссылки")
+            return
+
+        work = STREAMS_DIR / oid
+        work.mkdir(parents=True, exist_ok=True)
+        try:
+            gid = await asyncio.to_thread(rpc_add_magnet, magnet, str(work), oid)
+        except Exception as e:
+            self._set(oid, ERROR, error=f"aria2 недоступен: {e}")
+            return
+
+        # Мониторим, пока активен.
+        last_prog = -1.0
+        while True:
+            try:
+                st = await asyncio.to_thread(rpc_tell_status, gid)
+            except Exception:
+                st = {}
+            status = st.get("status")
+            if status in {"complete", "error", "removed"}:
+                break
+            total = int(st.get("totalLength") or 0)
+            done = int(st.get("completedLength") or 0)
+            prog = (done / total) if total else 0.0
+            if prog != last_prog:
+                last_prog = prog
+                self._set(oid, DOWNLOADING, progress=prog)
+            await asyncio.sleep(2)
+
+        files = sorted(p for p in work.glob("**/*") if p.is_file())
+        target = self._pick_media_file(files)
+        if target is None:
+            self._set(oid, ERROR, error="медиа-файл не найден", progress=0.0)
+            return
+
+        preview, fsize = await asyncio.to_thread(self._make_preview, target)
+        rel = preview.relative_to(STREAMS_DIR).as_posix() if preview else ""
+        self._set(oid, READY, progress=1.0, file_path=str(target), file_size=fsize,
+                  preview=rel)
+
+    def _pick_media_file(self, files: list[Path]) -> Path | None:
+        # Только видео — цель стрим на сайт. Не-видео (pdf/zip) не подходит:
+        # заказ без видео-файла считается сбоем, а не «готовым PDF».
+        vids = [f for f in files if f.suffix.lower() in
+                {".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".mpg", ".ts", ".flv"}]
+        if not vids:
+            return None
+        return max(vids, key=lambda f: f.stat().st_size)
+
+    def _make_preview(self, media: Path) -> tuple[Path, int]:
+        size = media.stat().st_size
+        out = media.parent / "preview.jpg"
+        probe = os.popen(
+            f'ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 '
+            f'"{media}"'
+        ).read().strip()
+        try:
+            dur = float(probe)
+        except ValueError:
+            dur = 60.0
+        ts = min(max(dur * 0.25, 1.0), dur - 1.0)
+        os.system(
+            f'ffmpeg -y -v error -ss {ts:.2f} -i "{media}" -frames:v 1 -vf scale=960:-2 '
+            f'"{out}" >/dev/null 2>&1'
+        )
+        return out if out.exists() else media, size
+
+
+# --------------------------------------------------------------------------- #
+#  Хелперы для эндпоинтов app.py
+# --------------------------------------------------------------------------- #
+
+def create_order(db: sqlite3.Connection, user_id, title_id, episode,
+                 source, magnet, run_title) -> dict:
+    oid = "d-" + secrets.token_hex(8)
+    now = _now_iso()
+    db.execute(
+        "INSERT INTO downloads (id, user_id, title_id, episode, source, magnet, title, "
+        "status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (oid, user_id, title_id, episode, source, magnet, run_title, QUEUED, now, now),
+    )
+    db.commit()
+    return dict(db.execute("SELECT * FROM downloads WHERE id = ?", (oid,)).fetchone())
+
+
+def order_info(db, order_id: str) -> dict | None:
+    row = db.execute("SELECT * FROM downloads WHERE id = ?", (order_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def orders_for_user(db, user_id: str) -> list[dict]:
+    rows = db.execute(
+        "SELECT * FROM downloads WHERE user_id = ? ORDER BY created_at DESC", (user_id,)
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_order(db, order_id: str, user_id: str) -> bool:
+    row = db.execute(
+        "SELECT * FROM downloads WHERE id = ? AND user_id = ?", (order_id, user_id)
+    ).fetchone()
+    if not row:
+        return False
+    db.execute("DELETE FROM downloads WHERE id = ?", (order_id,))
+    db.commit()
+    return True

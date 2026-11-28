@@ -1,0 +1,105 @@
+<main class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
+  <h1 class="text-2xl sm:text-3xl font-bold mb-2">Мои загрузки</h1>
+  <p class="text-sm text-mute mb-6">Тайтлы, которые вы заказали — сервер скачивает через торрент и даёт смотреть здесь.</p>
+
+  @if (loading()) {
+    <div class="text-sm text-mute">Загрузка…</div>
+  } @else if (orders().length === 0) {
+    <div class="rounded-2xl bg-surface border border-border p-8 text-center">
+      <div class="text-3xl mb-2">⬇️</div>
+      <p class="text-mute mb-1">Пока ничего не заказано.</p>
+      <p class="text-sm text-mute">Откройте любой тайтл и нажмите «Заказать» — сервер качает раздачу с трекера.</p>
+    </div>
+  } @else {
+    <div class="grid gap-4">
+      @for (o of orders(); track o.id) {
+        <div class="rounded-2xl bg-surface border border-border p-4 flex flex-col sm:flex-row gap-4 items-start sm:items-center">
+          <!-- превью -->
+          <div class="w-full sm:w-40 shrink-0 rounded-lg overflow-hidden border border-border bg-surface2 aspect-video relative">
+            @if (o.preview) {
+              <img [src]="'/api/stream/' + o.id + '/preview'" class="w-full h-full object-cover" alt="Превью" />
+            } @else {
+              <div class="w-full h-full flex items-center justify-center text-2xl bg-gradient-to-br from-surface2 to-surface">🎬</div>
+            }
+            @if (o.status === 'ready') {
+              <button (click)="play(o)"
+                      class="absolute inset-0 flex items-center justify-center text-white text-3xl bg-black/40 hover:bg-black/30 transition">
+                ▶
+              </button>
+            }
+          </div>
+
+          <!-- данные -->
+          <div class="min-w-0 flex-1">
+            <a [routerLink]="['/title', o.titleId]" class="font-semibold text-sm hover:text-neon-rose transition line-clamp-2">
+              {{ o.title || o.titleId }}
+            </a>
+            <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-mute">
+              <span [class]="'px-2 py-0.5 rounded-full border text-[11px] font-semibold ' +
+                (o.status === 'ready' ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40' :
+                 o.status === 'error' ? 'bg-rose-500/15 text-rose-400 border-rose-500/40' :
+                 o.status === 'downloading' ? 'bg-sky-500/15 text-sky-400 border-sky-500/40' :
+                 'bg-surface2 text-mute border-border')">
+                {{ statusLabel(o) }}
+              </span>
+              @if (o.source) {
+                <span>{{ o.source }}</span>
+              }
+              @if (o.fileSize) {
+                <span>{{ fmtSize(o) }}</span>
+              }
+              <span>{{ o.createdAt | date:'dd.MM HH:mm' }}</span>
+            </div>
+
+            @if (o.status === 'downloading' || o.status === 'queued') {
+              <div class="mt-2 flex items-center gap-3">
+                <div class="flex-1 h-1.5 rounded-full bg-surface2 overflow-hidden">
+                  <div class="h-full rounded-full bg-gradient-to-r from-neon-violet to-neon-rose transition-all duration-700"
+                       [style.width.%]="pct(o)"></div>
+                </div>
+                <span class="text-[11px] text-mute shrink-0">{{ pct(o) }}%</span>
+              </div>
+            }
+            @if (o.status === 'error' && o.error) {
+              <p class="mt-1 text-[11px] text-rose-400/80 line-clamp-2">{{ o.error }}</p>
+            }
+          </div>
+
+          <!-- действия -->
+          <div class="flex gap-2 shrink-0">
+            @if (o.status === 'ready') {
+              <button (click)="play(o)"
+                      class="px-3 py-1.5 rounded-full bg-neon-rose/15 text-neon-rose border border-neon-rose/40 text-xs font-semibold hover:bg-neon-rose/10 transition cursor-pointer">
+                Смотреть
+              </button>
+            }
+            <button (click)="cancel(o)"
+                    class="px-3 py-1.5 rounded-full bg-surface2 text-mute border border-border text-xs hover:text-rose-400 transition cursor-pointer">
+              Удалить
+            </button>
+          </div>
+        </div>
+      }
+    </div>
+  }
+</main>
+
+<!-- Плеер (фиксирован на весь экран при открытии) -->
+@if (playing()) {
+  <div class="fixed inset-0 z-50 bg-black/95 flex flex-col" (click)="closePlayer()">
+    <div class="flex items-center justify-between px-4 py-3">
+      <div class="text-sm font-semibold text-white truncate">{{ playing()!.title }}</div>
+      <button (click)="closePlayer()" class="text-white/70 hover:text-white text-xl px-2 cursor-pointer">✕</button>
+    </div>
+    @if (videoError()) {
+      <div class="px-4 py-20 text-center text-rose-400">{{ videoError() }}</div>
+    } @else {
+      @if (videoUrl()) {
+        <video controls autoplay class="w-full flex-1 bg-black" (click)="$event.stopPropagation()"
+           (timeupdate)="onTime($event)" (pause)="onPause($event)" (loadedmetadata)="onMeta($event)" [src]="videoUrl()!"></video>
+      } @else {
+        <div class="flex-1 flex items-center justify-center text-white/60">Загрузка видео…</div>
+      }
+    }
+  </div>
+}

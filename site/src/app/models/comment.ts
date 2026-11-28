@@ -14,7 +14,10 @@ export interface Comment {
 /** Прогресс просмотра — для ленты «Продолжить просмотр». */
 export interface WatchProgress {
   titleId: string;
-  /** 0..100 — на ПР3 будет секунда позиции видео. */
+  /** 0..100 — цельный прогресс для ленты «Продолжить просмотр». */
   progress: number;
+  episode: number;
+  position: number;   // секунда видео
+  duration: number;
   updatedAt: string; // ISO
 }

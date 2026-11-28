@@ -5,6 +5,7 @@ import { CategoryComponent } from './pages/category/category';
 import { SearchComponent } from './pages/search/search';
 import { FavoritesComponent } from './pages/favorites/favorites';
 import { AuthComponent } from './pages/auth/auth';
+import { DownloadsComponent } from './pages/downloads/downloads';
 import { NotFoundComponent } from './pages/not-found/not-found';
 
 /**
@@ -18,6 +19,7 @@ export const routes: Routes = [
   { path: 'search', component: SearchComponent },
   { path: 'title/:id', component: TitleDetailComponent },
   { path: 'favorites', component: FavoritesComponent },
+  { path: 'downloads', component: DownloadsComponent },
   { path: 'auth', component: AuthComponent },
   { path: '**', component: NotFoundComponent },
 ];

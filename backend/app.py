@@ -33,11 +33,16 @@ from typing import Any
 import snowballstemmer
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
 
 # Адаптеры торрент-трекеров (rutor, TPB-зеркала, nyaa, EZTV) — отдельный модуль.
 from trackers import search_all_trackers
+# Очередь заказов и торрент-движок («Заказать» → aria2 → плеер).
+import subprocess
+import downloader as DLMOD
+from os import environ as _env
 
 # --------------------------------------------------------------------------- #
 #  Конфиг и подключение к БД
@@ -147,6 +152,9 @@ CREATE TABLE IF NOT EXISTS watch_progress (
     user_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     title_id  TEXT NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
     progress  INTEGER NOT NULL DEFAULT 0,
+    episode   INTEGER NOT NULL DEFAULT 1,
+    position  INTEGER NOT NULL DEFAULT 0,
+    duration  INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_id, title_id)
 );
@@ -189,8 +197,22 @@ CREATE TABLE IF NOT EXISTS torrent_cache (
 def init_db() -> None:
     conn = open_db()
     conn.executescript(SCHEMA)
+    # Миграции: добавляем новые колонки в уже существующие таблицы.
+    _migrate_add_columns(conn, "watch_progress", {
+        "episode": "INTEGER NOT NULL DEFAULT 1",
+        "position": "INTEGER NOT NULL DEFAULT 0",
+        "duration": "INTEGER NOT NULL DEFAULT 0",
+    })
     conn.commit()
     conn.close()
+
+
+def _migrate_add_columns(conn: sqlite3.Connection, table: str, cols: dict[str, str]) -> None:
+    """ALTER TABLE ADD COLUMN для колонок, которых ещё нет (идемпотентно)."""
+    existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    for name, ddl in cols.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
 
 # --------------------------------------------------------------------------- #
@@ -1163,7 +1185,11 @@ class CommentIn(BaseModel):
 
 class WatchIn(BaseModel):
     titleId: str
-    progress: int = Field(ge=0, le=100)
+    progress: int = Field(ge=0, le=100, default=0)
+    # Плеер: серия и момент просмотра (секунды), для точного «продолжить».
+    episode: int = Field(ge=1, default=1)
+    position: int = Field(ge=0, default=0)
+    duration: int = Field(ge=0, default=0)
 
 
 # Простой реестр кодов подтверждения: email -> {code, expires_at} (в памяти).
@@ -1198,12 +1224,30 @@ def startup() -> None:
     if inserted:
         print(f"[seed] Каталог заполнен: {inserted} тайтлов из catalog.json")
 
+    # Торрент-движок: постоянный aria2-демон (JSON-RPC, только localhost) + воркер очереди.
+    DLMOD.STREAMS_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.Popen(
+            ["aria2c", "--enable-rpc", "--rpc-listen-all=false", "--rpc-listen-port=6801",
+             "--rpc-secret=nnir", "--console-log-level=warn", "--seed-time=0",
+             "--max-concurrent-downloads=1"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        output_dir_env = _env.get("NNIR_STREAMS")
+        if output_dir_env:
+            DLMOD.STREAMS_DIR = Path(output_dir_env)
+        print("[torrent] aria2 RPC запущен; воркер очереди активен")
+    except FileNotFoundError:
+        print("[torrent] aria2 НЕ установлен — «Заказать» будет уходить в error")
+
     # Крон: фоновый обход OMDB (обогащение реальными данными/постерами).
     if OMDB_KEY:
         global _main_loop
         _main_loop = asyncio.get_event_loop()
         _main_loop.create_task(_periodic_omdb_refresh())
         _main_loop.create_task(_refresh_all_guarded())
+        # Воркер очереди заказов (по-одному, честный прогресс через RPC).
+        _main_loop.create_task(DLMOD.DownloadWorker(DB_PATH, _main_loop)._run())
         print("[omdb] ключ задан — каталог обогащается с OMDB API")
     else:
         print("[omdb] ключ OMDB не задан (NNIR_OMDB_KEY) — данные каталога без обогащения")
@@ -1367,6 +1411,85 @@ async def torrents(
             except Exception:
                 pass
     return items
+
+
+# ----------------------- Очередь заказов + стриминг ------------------------ #
+# «Заказать» (авторизованный): берём лучшую magnet из трекерного поиска,
+# ставим в очередь, воркер качает через aria2 → 'ready' → плеер по Range.
+
+class OrderIn(BaseModel):
+    title_id: str = Field(alias="titleId")
+    episode: int = Field(ge=1, default=1)
+
+    class Config:
+        populate_by_name = True
+
+
+@app.get("/api/orders")
+def my_orders(conn: sqlite3.Connection = Depends(get_db),
+              user: sqlite3.Row = Depends(auth_required)):
+    """Свои заказы (статус, прогресс, превью) — для «Мои загрузки»."""
+    return DLMOD.orders_for_user(conn, user["id"])
+
+
+@app.post("/api/orders")
+async def order_torrent(body: OrderIn,
+                        conn: sqlite3.Connection = Depends(get_db),
+                        user: sqlite3.Row = Depends(auth_required)):
+    """Поставить тайтл в очередь скачивания. Источник magnet — первый ответ
+    трекерного поиска с максимальным числом сидов."""
+    title_id = body.title_id
+    row = conn.execute("SELECT title FROM titles WHERE id = ?", (title_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
+    imdb_id = _title_imdb_id(conn, title_id)
+    items = await search_all_trackers(row["title"], imdb_id=imdb_id)
+    if not items:
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            "Нет раздач на трекерах — заказ не создан.")
+    best = max(items, key=lambda t: t.get("seeds", 0))
+    order = DLMOD.create_order(conn, user["id"], title_id, body.episode,
+                               best.get("source", ""), best.get("magnet", ""),
+                               best.get("title", row["title"]))
+    return {"order": order, "started": True}
+
+
+@app.delete("/api/orders/{order_id}")
+def cancel_order(order_id: str,
+                 conn: sqlite3.Connection = Depends(get_db),
+                 user: sqlite3.Row = Depends(auth_required)):
+    """Отменить свой заказ (удалить). Воркер пропустит unqueued."""
+    if not DLMOD.delete_order(conn, order_id, user["id"]):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
+    return {"deleted": True}
+
+
+@app.get("/api/stream/{order_id}")
+def stream_order(order_id: str, conn: sqlite3.Connection = Depends(get_db),
+                 user: sqlite3.Row = Depends(auth_required)):
+    """Видео-файл заказа с поддержкой Range (HTML5-видео ищет по файлу).
+    Отметка просмотра — см. POST /api/watch (эпизод/позиция)."""
+    info = DLMOD.order_info(conn, order_id)
+    if info is None or info["user_id"] != user["id"]:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
+    if info["status"] != DLMOD.READY or not info["file_path"]:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Файл ещё не готов")
+    path = Path(info["file_path"])
+    if not path.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл пропал с диска")
+    return FileResponse(path, media_type="video/mp4")
+
+
+@app.get("/api/stream/{order_id}/preview")
+def stream_preview(order_id: str, conn: sqlite3.Connection = Depends(get_db)):
+    """Превью-кадр скачанного файла (генерируется ffmpeg при готовности)."""
+    info = DLMOD.order_info(conn, order_id)
+    if info is None or info["status"] != DLMOD.READY or not info["preview"]:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Нет превью")
+    path = DLMOD.STREAMS_DIR / info["preview"]
+    if not path.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Нет превью")
+    return FileResponse(path, media_type="image/jpeg")
 
 
 # ------------------------------ Авторизация --------------------------------- #
@@ -1534,10 +1657,13 @@ def add_comment(body: CommentIn, title_id: str = "", user: sqlite3.Row = Depends
 @app.get("/api/watch")
 def watch(user: sqlite3.Row = Depends(auth_required), conn: sqlite3.Connection = Depends(get_db)):
     rows = conn.execute(
-        """SELECT title_id, progress, updated_at FROM watch_progress
+        """SELECT title_id, progress, episode, position, duration, updated_at FROM watch_progress
            WHERE user_id = ? ORDER BY updated_at DESC LIMIT 8""", (user["id"],)
     ).fetchall()
-    return [{"titleId": r["title_id"], "progress": r["progress"], "updatedAt": r["updated_at"]} for r in rows]
+    return [{
+        "titleId": r["title_id"], "progress": r["progress"], "episode": r["episode"],
+        "position": r["position"], "duration": r["duration"], "updatedAt": r["updated_at"],
+    } for r in rows]
 
 
 @app.post("/api/watch")
@@ -1548,9 +1674,12 @@ def set_watch(body: WatchIn, user: sqlite3.Row = Depends(auth_required),
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
     iso = now_iso()
     conn.execute(
-        """INSERT INTO watch_progress (user_id, title_id, progress, updated_at) VALUES (?,?,?,?)
-           ON CONFLICT(user_id, title_id) DO UPDATE SET progress = ?, updated_at = ?""",
-        (user["id"], body.titleId, body.progress, iso, body.progress, iso),
+        """INSERT INTO watch_progress (user_id, title_id, progress, episode, position, duration, updated_at)
+           VALUES (?,?,?,?,?,?,?)
+           ON CONFLICT(user_id, title_id) DO UPDATE SET
+             progress = ?, episode = ?, position = ?, duration = ?, updated_at = ?""",
+        (user["id"], body.titleId, body.progress, body.episode, body.position, body.duration, iso,
+         body.progress, body.episode, body.position, body.duration, iso),
     )
     conn.commit()
     return {"ok": True}
