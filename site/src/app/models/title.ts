@@ -32,6 +32,20 @@ export interface Title {
   featured?: boolean;
 }
 
+/** Результат поиска по торрент-трекерам («Где скачать»). */
+export interface TorrentResult {
+  tracker: string;
+  trackerName: string;
+  title: string;
+  size: string;
+  sizeBytes?: number;
+  seeds: number;
+  peers: number;
+  date: string;
+  magnet: string;
+  url: string;
+}
+
 export type Category = Title['category'];
 
 /** Названия категорий для подписей секций. */

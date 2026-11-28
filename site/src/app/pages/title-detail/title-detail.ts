@@ -10,7 +10,7 @@ import { WatchHistoryService } from '../../services/watch-history.service';
 import { AuthService } from '../../services/auth.service';
 import { TitleCardComponent } from '../../components/title-card/title-card';
 import { Comment } from '../../models/comment';
-import { CATEGORY_LABELS, Title } from '../../models/title';
+import { CATEGORY_LABELS, Title, TorrentResult } from '../../models/title';
 
 @Component({
   selector: 'app-title-detail',
@@ -38,6 +38,10 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
 
   protected readonly isGuest = signal(true);
   protected readonly userName = signal('');
+  // Раздачи по торрент-трекерам («Где скачать»): null — ещё не грузили,
+  // переключатель виден всегда, список подгружается при клике.
+  protected readonly torrents = signal<TorrentResult[] | null>(null);
+  protected readonly torrentsLoading = signal(false);
 
   private id = '';
   private readonly subs = new Subscription();
@@ -152,6 +156,42 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.subs.unsubscribe();
+  }
+
+  /** Загрузка раздач с трекеров («Где скачать») — по нажатию, без блокировки. */
+  loadTorrents(): void {
+    if (this.torrents() !== null || this.torrentsLoading()) return;
+    this.torrentsLoading.set(true);
+    this.subs.add(
+      this.http.get<TorrentResult[]>(`/api/torrents?title_id=${encodeURIComponent(this.id)}`).subscribe({
+        next: (list) => {
+          this.torrents.set(list);
+          this.torrentsLoading.set(false);
+        },
+        error: () => {
+          this.torrents.set([]);
+          this.torrentsLoading.set(false);
+        },
+      }),
+    );
+  }
+
+  /** Человекочитаемый размер из байтов. */
+  fmtSize(r: TorrentResult): string {
+    if (r.size && r.size !== '') return this.cleanSize(r.size);
+    const b = r.sizeBytes ?? 0;
+    if (!b) return '';
+    const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+    let i = 0;
+    let v = b;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return `${v.toFixed(1)} ${units[i]}`;
+  }
+
+  private cleanSize(size: string): string {
+    // из трекеров приходят сущности вида «154.72 GB» — уже очищены на бэке,
+    // но подстрахуемся от &nbsp;
+    return size.replace(/\u00a0/g, ' ').replace(/&nbsp;/g, ' ');
   }
 
   toggleLike(): void {

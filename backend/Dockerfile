@@ -5,6 +5,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Каталог копируем рядом с app.py — seed заполнит БД при первом старте.
 COPY backend/app.py ./
 COPY backend/omdb.py ./
+COPY backend/trackers.py ./
 COPY site/public/catalog.json ./catalog.json
 # БД живёт в /srv/data (volume), задано через NNIR_DB в compose.
 ENV NNIR_DB=/srv/data/data.db

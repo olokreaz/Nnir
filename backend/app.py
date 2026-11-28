@@ -36,6 +36,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
 
+# Адаптеры торрент-трекеров (rutor, TPB-зеркала, nyaa, EZTV) — отдельный модуль.
+from trackers import search_all_trackers
+
 # --------------------------------------------------------------------------- #
 #  Конфиг и подключение к БД
 # --------------------------------------------------------------------------- #
@@ -168,6 +171,14 @@ CREATE TABLE IF NOT EXISTS external_titles (
 
 -- Кеш поисковых запросов (OMDB-поиск): query -> json-результат, TTL 25 мин.
 CREATE TABLE IF NOT EXISTS search_cache (
+    query       TEXT PRIMARY KEY,
+    results_json TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+-- Кеш поиска по торрент-трекерам: query -> json-результат, TTL 20 мин
+-- (сиды/пиры устаревают быстро — кеш короткий).
+CREATE TABLE IF NOT EXISTS torrent_cache (
     query       TEXT PRIMARY KEY,
     results_json TEXT NOT NULL,
     created_at  TEXT NOT NULL
@@ -1265,6 +1276,97 @@ async def similar(title_id: str, conn: sqlite3.Connection = Depends(get_db)):
     переспрашивает через пару секунд и получает полный набор — мгновенно."""
     trigger_similar_lazy(title_id)  # греем фоном, не блокируя этот ответ
     return await find_similar(conn, title_id)
+
+
+# --------------------------- Поиск по трекерам ------------------------------ #
+# «Где скачать»: внешние торрент-трекеры (rutor, TPB, nyaa, EZTV) через адаптеры
+# в trackers.py. Двухуровневый кеш как у OMDB-поиска: Redis (горячий, TTL 20 мин)
+# -> SQLite torrent_cache -> живой опрос трекеров (результат сохраняется в оба).
+
+TORRENT_CACHE_TTL_S = 20 * 60
+
+
+def _torrent_cache_key(query: str) -> str:
+    return f"nnir:torrents:{query.strip().lower()}"
+
+
+def _title_imdb_id(conn: sqlite3.Connection, title_id: str | None) -> str:
+    """IMDb-идентификатор тайтла каталога из omdb_cache (для EZTV API)."""
+    if not title_id:
+        return ""
+    row = conn.execute(
+        "SELECT omdb_json FROM omdb_cache WHERE title_id = ?", (title_id,)
+    ).fetchone()
+    if not row:
+        return ""
+    try:
+        return str(json.loads(row["omdb_json"]).get("imdbID", ""))
+    except json.JSONDecodeError:
+        return ""
+
+
+@app.get("/api/torrents")
+async def torrents(
+    q: str = "",
+    title_id: str = "",
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    """Раздачи по запросу (или по тайтлу каталога, с его IMDb id для EZTV).
+    Пустой результат возможен: трекеры капризны, ответ всё равно мгновенный."""
+    query = q.strip() or ""
+    # Для тайтла каталога: берём его имя как запрос, а IMDb id — для EZTV API.
+    imdb_id = _title_imdb_id(conn, title_id) if title_id else ""
+    if not query and title_id:
+        row = conn.execute("SELECT title FROM titles WHERE id = ?", (title_id,)).fetchone()
+        if row:
+            query = row["title"]
+    norm_q = query.strip().lower()
+
+    if norm_q:
+        # 1. Redis — горячий кеш.
+        cache_key = _torrent_cache_key(norm_q)
+        r = get_redis()
+        if r is not None:
+            try:
+                raw = await r.get(cache_key)
+                if raw:
+                    return json.loads(raw)
+            except Exception:
+                pass
+        # 2. SQLite — кеш прошлых запросов.
+        now = datetime.now(timezone.utc)
+        row = conn.execute(
+            "SELECT results_json, created_at FROM torrent_cache WHERE query = ?", (norm_q,)
+        ).fetchone()
+        if row:
+            try:
+                created = datetime.fromisoformat(row["created_at"])
+                if (now - created).total_seconds() < TORRENT_CACHE_TTL_S:
+                    items = json.loads(row["results_json"])
+                    if r is not None:
+                        try:
+                            await r.set(cache_key, json.dumps(items, ensure_ascii=False),
+                                        ex=TORRENT_CACHE_TTL_S)
+                        except Exception:
+                            pass
+                    return items
+            except (ValueError, json.JSONDecodeError):
+                pass
+
+    # 3. Живой опрос трекеров (параллельно, каждый со своим таймаутом).
+    items = await search_all_trackers(query, imdb_id=imdb_id)
+    if norm_q:
+        conn.execute(
+            "INSERT OR REPLACE INTO torrent_cache (query, results_json, created_at) VALUES (?,?,?)",
+            (norm_q, json.dumps(items, ensure_ascii=False), now_iso()),
+        )
+        conn.commit()
+        if r is not None:
+            try:
+                await r.set(cache_key, json.dumps(items, ensure_ascii=False), ex=TORRENT_CACHE_TTL_S)
+            except Exception:
+                pass
+    return items
 
 
 # ------------------------------ Авторизация --------------------------------- #
