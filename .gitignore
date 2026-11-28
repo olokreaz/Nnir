@@ -22,3 +22,5 @@ backend/data.db-*
 
 # Служебный мобильный скриншот
 assets/img/.mobile-preview.png
+# Секрет OMDB (ключ вне репозитория)
+backend/omdb.env

@@ -4,6 +4,8 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     container_name: nnir-api
+    env_file:
+      - ./backend/omdb.env
     volumes:
       - api-data:/srv/data
     restart: unless-stopped

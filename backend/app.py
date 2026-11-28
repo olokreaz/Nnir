@@ -22,6 +22,9 @@ import os
 import re
 import secrets
 import sqlite3
+import urllib.parse
+import urllib.request
+import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -29,6 +32,7 @@ from typing import Any
 import snowballstemmer
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
 
 # --------------------------------------------------------------------------- #
@@ -141,6 +145,14 @@ CREATE TABLE IF NOT EXISTS watch_progress (
     progress  INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_id, title_id)
+);
+
+CREATE TABLE IF NOT EXISTS omdb_cache (
+    title_id    TEXT PRIMARY KEY REFERENCES titles(id) ON DELETE CASCADE,
+    omdb_json   TEXT NOT NULL,
+    poster_local TEXT NOT NULL DEFAULT '',
+    fetched_at  TEXT NOT NULL,
+    error       TEXT
 );
 """
 
@@ -416,6 +428,178 @@ def search_titles(rows: list[dict], query: str) -> list[dict]:
     return [t for _, t in scored]
 
 
+# --------------------------------------------------------------------------- #
+#  OMDB-обогащение каталога (lazy + фоновый таймер)
+# --------------------------------------------------------------------------- #
+# Реальные данные (постер, описание, рейтинг IMDb, актёры) подтягиваются из
+# OMDB API для тех тайтлов, что там есть (см. backend/omdb.py — маппинг).
+# Стратегия:
+#   - lazy: при GET /api/titles проверяем свежесть кеша; если есть тайтлы без
+#     данных или с устаревшим кешем — фоново (не блокируя ответ) обновляем;
+#   - крон: фоновый таймер каждые OMDB_REFRESH_HOURS часов обходит каталог;
+#   - ручной: POST /api/omdb/refresh.
+# Постеры скачиваются к себе (backend/posters/) и раздаются как статика —
+# сайт не зависит от внешней сети.
+
+from omdb import OMDB_API, TITLE_MAP  # noqa: E402  (маппинг каталог -> OMDB-запрос)
+
+OMDB_KEY = os.environ.get("NNIR_OMDB_KEY", "").strip()
+OMDB_REFRESH_HOURS = 6          # крон-период
+OMDB_TIMEOUT_S = 12             # на запрос к API
+# Постеры кладём рядом с БД (в контейнере — volume /srv/data), чтобы переживали пересоздание.
+POSTERS_DIR = DB_DIR / "posters"
+POSTERS_DIR.mkdir(exist_ok=True)
+
+_omdb_refresh_lock = asyncio.Lock()  # не даём параллельных обходов
+
+
+def _omdb_http(params: dict) -> dict | None:
+    """Один запрос к OMDB API. dict — найден; None — нет/ошибка/нет ключа."""
+    if not OMDB_KEY:
+        return None
+    # Маппинг хранит читаемые ключи (title/year) — OMDB API ждёт t/y.
+    q = {
+        "t": params["title"],
+        "y": params.get("year"),
+        "plot": "full",     # полный сюжет для описания на детальной
+        "apikey": OMDB_KEY,
+    }
+    url = OMDB_API + "?" + urllib.parse.urlencode({k: v for k, v in q.items() if v})
+    try:
+        with urllib.request.urlopen(url, timeout=OMDB_TIMEOUT_S) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        return data if data.get("Response") == "True" else None
+    except Exception:
+        return None
+
+
+def _download_poster(url: str, catalog_id: str) -> str:
+    """Скачивает постер в backend/posters/<id>.(jpg|png); возвращает URL или ''."""
+    if not url or not url.startswith("http"):
+        return ""
+    try:
+        ext = ".png" if "png" in url.lower() else ".jpg"
+        target = POSTERS_DIR / f"{catalog_id}{ext}"
+        with urllib.request.urlopen(url, timeout=OMDB_TIMEOUT_S) as r:
+            target.write_bytes(r.read())
+        return f"/posters/{catalog_id}{ext}"
+    except Exception:
+        return ""
+
+
+def _apply_omdb_to_title(t: dict, omdb: dict, poster_local: str) -> dict:
+    """Обогащает тайтл данными OMDB, не трогая поля, которых в OMDB нет."""
+    t["poster"] = poster_local if poster_local else t["poster"]
+    if omdb.get("Plot") and omdb["Plot"] != "N/A":
+        t["description"] = omdb["Plot"]
+    if omdb.get("imdbRating") and omdb["imdbRating"] != "N/A":
+        try:
+            t["rating"] = round(float(omdb["imdbRating"]), 1)
+        except ValueError:
+            pass
+    if omdb.get("Actors") and omdb["Actors"] != "N/A":
+        t["cast"] = [a.strip() for a in omdb["Actors"].split(",")][:6]
+    if omdb.get("Runtime") and omdb["Runtime"] != "N/A" and omdb.get("Type") == "movie":
+        m = re.match(r"(\d+)", omdb["Runtime"])
+        if m:
+            t["duration"] = int(m.group(1))
+    return t
+
+
+def refresh_single(catalog_id: str, conn: sqlite3.Connection) -> bool:
+    """Обогащает один тайтл из OMDB (если есть в маппинге). True — обогатил."""
+    params = TITLE_MAP.get(catalog_id)
+    if not params or not OMDB_KEY:
+        return False
+    omdb = _omdb_http(params)
+    iso = now_iso()
+    if omdb is None:
+        conn.execute(
+            "INSERT OR REPLACE INTO omdb_cache (title_id, omdb_json, fetched_at, error) VALUES (?,?,?,?)",
+            (catalog_id, "{}", iso, "not found or api error"),
+        )
+        conn.commit()
+        return False
+
+    poster = _download_poster(omdb.get("Poster", ""), catalog_id)
+    conn.execute(
+        "INSERT OR REPLACE INTO omdb_cache (title_id, omdb_json, poster_local, fetched_at) VALUES (?,?,?,?)",
+        (catalog_id, json.dumps(omdb, ensure_ascii=False), poster, iso),
+    )
+    # Обновляем читаемые поля каталога (описание, рейтинг, актёры, постер).
+    row = conn.execute("SELECT * FROM titles WHERE id = ?", (catalog_id,)).fetchone()
+    if row:
+        t = _apply_omdb_to_title(title_row_to_dict(row, conn), omdb, poster)
+        conn.execute(
+            "UPDATE titles SET description=?, rating=?, cast_json=?, poster=? WHERE id=?",
+            (t["description"], t["rating"], json.dumps(t["cast"], ensure_ascii=False), t["poster"], catalog_id),
+        )
+    conn.commit()
+    return True
+
+
+def _needs_refresh(conn: sqlite3.Connection) -> bool:
+    """Есть ли тайтлы из маппинга без свежих OMDB-данных (крон-период)."""
+    cutoff = datetime.now(timezone.utc).timestamp() - OMDB_REFRESH_HOURS * 3600
+    for cid in TITLE_MAP:
+        row = conn.execute(
+            "SELECT fetched_at, error FROM omdb_cache WHERE title_id = ?", (cid,)
+        ).fetchone()
+        if not row or row["error"]:
+            return True
+        try:
+            if datetime.fromisoformat(row["fetched_at"]).timestamp() < cutoff:
+                return True
+        except ValueError:
+            return True
+    return False
+
+
+async def refresh_all() -> dict:
+    """Фоновый обход: обогащает все тайтлы из маппинга (идемпотентно)."""
+    async with _omdb_refresh_lock:
+        conn = open_db()
+        try:
+            ids = [t["id"] for t in conn.execute("SELECT id FROM titles").fetchall()]
+            done = skipped = 0
+            for cid in ids:
+                if cid not in TITLE_MAP:
+                    skipped += 1
+                    continue
+                try:
+                    done += 1 if refresh_single(cid, conn) else 0
+                except Exception:
+                    pass
+            return {"updated": done, "skipped": skipped}
+        finally:
+            conn.close()
+
+
+def trigger_lazy_refresh() -> None:
+    """Ленивый запуск обогащения из GET /api/titles: если нужен refresh —
+    стартуем фоновую задачу (не ждём, не блокируем ответ)."""
+    conn = open_db()
+    try:
+        if not OMDB_KEY or not _needs_refresh(conn):
+            return
+    finally:
+        conn.close()
+    try:
+        asyncio.get_running_loop().create_task(refresh_all())
+    except RuntimeError:
+        pass  # вне event loop (например, в тестах) — пропускаем
+
+
+async def _periodic_omdb_refresh() -> None:
+    """Крон внутри процесса: каждые OMDB_REFRESH_HOURS часов тихо обновляем."""
+    while True:
+        await asyncio.sleep(OMDB_REFRESH_HOURS * 3600)
+        try:
+            await refresh_all()
+        except Exception:
+            pass  # тихий обход: сеть может отвалиться — сервер не роняем
+
+
 def hash_password(password: str) -> str:
     salt = secrets.token_hex(8)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 100_000)
@@ -532,6 +716,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Постеры, скачанные из OMDB, раздаём как статику (/posters/<id>.jpg).
+app.mount("/posters", StaticFiles(directory=POSTERS_DIR), name="posters")
+
 
 @app.on_event("startup")
 def startup() -> None:
@@ -539,6 +726,15 @@ def startup() -> None:
     inserted = seed_titles()
     if inserted:
         print(f"[seed] Каталог заполнен: {inserted} тайтлов из catalog.json")
+
+    # Крон: фоновый обход OMDB (обогащение реальными данными/постерами).
+    if OMDB_KEY:
+        loop = asyncio.get_event_loop()
+        loop.create_task(_periodic_omdb_refresh())
+        loop.create_task(refresh_all())
+        print("[omdb] ключ задан — каталог обогащается с OMDB API")
+    else:
+        print("[omdb] ключ OMDB не задан (NNIR_OMDB_KEY) — данные каталога без обогащения")
 
 
 # ------------------------------ Каталог ----------------------------------- #
@@ -550,8 +746,21 @@ def health():
 
 @app.get("/api/titles")
 def list_titles(conn: sqlite3.Connection = Depends(get_db)):
+    # Ленивое обогащение: если есть тайтлы без свежих OMDB-данных —
+    # запускаем фоновое обновление и сразу отдаём текущее состояние.
+    trigger_lazy_refresh()
     rows = conn.execute("SELECT * FROM titles ORDER BY title COLLATE NOCASE").fetchall()
     return [title_row_to_dict(r, conn) for r in rows]
+
+
+@app.post("/api/omdb/refresh")
+async def omdb_refresh():
+    """Ручной запуск обогащения каталога из OMDB (фоново — не блокируем ответ)."""
+    try:
+        asyncio.get_running_loop().create_task(refresh_all())
+        return {"started": True, "note": "обогащение идёт в фоне — статус в omdb_cache"}
+    except RuntimeError:
+        return await refresh_all()
 
 
 @app.get("/api/search")
