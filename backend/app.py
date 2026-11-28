@@ -969,6 +969,97 @@ def get_external_title(conn: sqlite3.Connection, imdb_id: str) -> dict | None:
     return external_to_title(omdb, row["poster_local"] or "")
 
 
+# --------------------------------------------------------------------------- #
+#  «Пользователю это интересно»: подбор похожих тайтлов (фоновый + кеш)
+# --------------------------------------------------------------------------- #
+# Когда пользователь открывает тайтл, сервер в фоне подбирает похожие:
+#   - локальные — из каталога (та же категория/теги/жанр, без текущего);
+#   - внешние  — OMDB-поиск по названию тайтла (сиквелы, спин-оффы,
+#     ремейки, «семейство»), кешируется в search_cache/Redis как при обычном поиске.
+# Эндпоинт /api/titles/{id}/similar. Первый запрос ходит в API (~секунды),
+# повторные — мгновенно из Redis/БД. Подогрев запускается лениво при
+# открытии детальной, чтобы похожие были готовы к моменту просмотра.
+
+SIMILAR_CACHE_TTL_S = 6 * 3600    # похожие живут дольше: 6 часов
+
+_similar_tasks: dict[str, asyncio.Task] = {}  # одна активная задача подогрева на тайтл
+
+
+async def _prewarm_similar(title_id: str) -> None:
+    """Фоновый подогрев похожих: поиск в OMDB по названию тайтла -> кеш.
+    Локальные похожие доступны сразу; эта задача делает внешние готовыми
+    к моменту второго обращения к детальной (обычно за ~2-5 секунд)."""
+    conn = open_db()
+    try:
+        row = conn.execute("SELECT * FROM titles WHERE id = ?", (title_id,)).fetchone()
+        if row is None:
+            return
+        current = title_row_to_dict(row, conn)
+        if current.get("title"):
+            await search_omdb_with_cache(conn, current["title"][:60])
+    finally:
+        conn.close()
+
+
+def trigger_similar_lazy(title_id: str) -> None:
+    """Ленивый запуск подогрева похожих из GET /api/titles/{id}: один на тайтл,
+    не ждём и не блокируем ответ детальной."""
+    loop = _main_loop
+    if loop is None or loop.is_closed():
+        return
+    task = _similar_tasks.get(title_id)
+    if task is not None and not task.done():
+        return  # уже греется
+    try:
+        _similar_tasks[title_id] = loop.create_task(_prewarm_similar(title_id))
+    except RuntimeError:
+        pass
+
+
+async def find_similar(conn: sqlite3.Connection, title_id: str) -> list[dict]:
+    """Похожие тайтлы для детальной: локальные каталога + внешние OMDB."""
+    row = conn.execute("SELECT * FROM titles WHERE id = ?", (title_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
+    current = title_row_to_dict(row, conn)
+
+    # 1. Локальные похожие: та же категория, близкие теги, без текущего.
+    local = []
+    if current:
+        local = [
+            t for t in [title_row_to_dict(r, conn) for r in conn.execute("SELECT * FROM titles").fetchall()]
+            if t["id"] != title_id
+            and t["category"] == current["category"]
+            and (set(t.get("tags", [])) & set(current.get("tags", [])) or t.get("genre") == current.get("genre"))
+        ][:5]
+
+    # 2. Внешние похожие из OMDB — только уже закешированные (подогрев после
+    #    открытия детальной гоняется фоном; первый ответ мгновенен локальными).
+    external = []
+    if OMDB_KEY and current.get("title"):
+        q = current["title"][:60].strip().lower()
+        row = conn.execute("SELECT results_json, created_at FROM search_cache WHERE query = ?", (q,)).fetchone()
+        if row:
+            try:
+                created = datetime.fromisoformat(row["created_at"])
+                if (datetime.now(timezone.utc) - created).total_seconds() < SEARCH_CACHE_TTL_S:
+                    cached = json.loads(row["results_json"])
+                    external = [t for t in cached if t["id"] != title_id][:6]
+            except (ValueError, json.JSONDecodeError):
+                pass
+
+    # 3. Складываем: локальные впереди (они точно открываются с детальной),
+    #    внешние добавляем только если ещё не набрали 6 и они не дублируются.
+    seen = {t["id"] for t in local}
+    for t in external:
+        if t["id"] not in seen:
+            local.append(t)
+            seen.add(t["id"])
+        if len(local) >= 8:
+            break
+    return local[:8]
+
+
 def hash_password(password: str) -> str:
     salt = secrets.token_hex(8)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 100_000)
@@ -1161,7 +1252,19 @@ def get_title(title_id: str, conn: sqlite3.Connection = Depends(get_db)):
         if ext is not None:
             return ext
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
+    # Сервер в фоне видит интерес пользователя: запускаем подогрев похожих
+    # (локальные отдаются сразу, внешние OMDB — догрузятся через секунды).
+    trigger_similar_lazy(title_id)
     return title_row_to_dict(row, conn)
+
+
+@app.get("/api/titles/{title_id}/similar")
+async def similar(title_id: str, conn: sqlite3.Connection = Depends(get_db)):
+    """Похожие тайтлы: локальные каталога (мгновенно) + внешние OMDB.
+    Первый запрос сам запускает фоновый подогрев (OMDB + постеры); детальная
+    переспрашивает через пару секунд и получает полный набор — мгновенно."""
+    trigger_similar_lazy(title_id)  # греем фоном, не блокируя этот ответ
+    return await find_similar(conn, title_id)
 
 
 # ------------------------------ Авторизация --------------------------------- #

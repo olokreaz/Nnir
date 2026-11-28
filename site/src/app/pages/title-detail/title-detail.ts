@@ -1,7 +1,8 @@
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
+import { HttpClient } from '@angular/common/http';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { Subscription } from 'rxjs';
+import { Subscription, delay, of, switchMap, tap, timer } from 'rxjs';
 import { CatalogService } from '../../services/catalog.service';
 import { FavoritesService } from '../../services/favorites.service';
 import { CommentsService } from '../../services/comments.service';
@@ -48,6 +49,7 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   private commentsSvc = inject(CommentsService);
   private history = inject(WatchHistoryService);
   private auth = inject(AuthService);
+  private http = inject(HttpClient);
 
   ngOnInit(): void {
     this.subs.add(
@@ -90,7 +92,15 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
     // Комментарии.
     this.subs.add(this.commentsSvc.byTitle(id).subscribe((c) => this.comments.set(c)));
 
-    // Похожие: тот же жанр из той же категории, потом — из категории.
+    // Похожие: сервер подбирает локально (каталог) + в фоне из OMDB.
+    // Сразу зовём /similar — вернёт локальные мгновенно; повтор через 4с
+    // подхватит внешние, которые сервер докешировал после открытия детальной.
+    this.loadSimilar(id, 0);
+    this.subs.add(timer(4000).pipe(switchMap(() => this.http.get<Title[]>(`/api/titles/${id}/similar`))).subscribe((list) => {
+      if (list.length) this.similar.set(list);
+    }));
+
+    // Локальный fallback: каталог без серверного ответа.
     this.subs.add(
       this.catalog.getCatalog().subscribe((items) => {
         const current = items.find((t) => t.id === id);
@@ -102,12 +112,42 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
           (t) => t.id !== id && t.category === current.category && t.genre !== current.genre,
         );
         const rest = items.filter((t) => t.id !== id && t.category !== current.category);
-        this.similar.set([...sameGenre, ...sameCat, ...rest].slice(0, 5));
+        // Не перезаписываем серверный ответ, если он уже пришёл.
+        if (!this.similar().length) {
+          this.similar.set([...sameGenre, ...sameCat, ...rest].slice(0, 5));
+        }
       }),
     );
 
     // Отметить просмотр — тайтл попадёт в «Продолжить просмотр».
     this.subs.add(this.history.touch(id, 12).subscribe());
+  }
+
+  /** Похожие от сервера (/api/titles/{id}/similar), без блокировки детальной.
+   * Сервер подогревает внешние похожие фоном после открытия детальной
+   * (~10с: поиск в OMDB + скачивание постеров) — переспрашиваем с паузой,
+   * пока не увидим разницу или отдаём локальный вариант. */
+  private loadSimilar(id: string, attempt: number): void {
+    this.subs.add(
+      this.http.get<Title[]>(`/api/titles/${id}/similar`).pipe(
+        tap((list) => {
+          if (list.length) this.similar.set(list);
+          // Внешние OMDB-похожие гонятся фоном: перепроверяем пару раз с паузой.
+          if (attempt < 6 && list.length <= 12) {
+            this.subs.add(timer(2500 + attempt * 1800).pipe(
+              switchMap(() => this.http.get<Title[]>(`/api/titles/${id}/similar`)),
+            ).subscribe((again) => {
+              if (again.length && JSON.stringify(again) !== JSON.stringify(list)) {
+                this.similar.set(again);
+              } else {
+                this.loadSimilar(id, attempt + 1);
+              }
+            }));
+          }
+        }),
+        switchMap(() => of<Title[]>([])),
+      ).subscribe(),
+    );
   }
 
   ngOnDestroy(): void {
