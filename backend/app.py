@@ -669,6 +669,55 @@ SEARCH_CACHE_TTL_S = 25 * 60      # TTL кеша поиска: 25 минут
 SEARCH_CACHE_MAX = 500            # при превышении чистим старые (половину)
 OMDB_SEARCH_PAGE = 1              # одна страница результатов
 
+# ---- Redis: горячий кеш ПЕРЕД БД (user search -> Redis -> SQLite -> OMDB) ----
+REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+_redis = None  # ленивый asyncio-клиент, если Redis доступен
+
+
+def get_redis():
+    """Ленивый клиент Redis (asyncio). None — Redis недоступен → цепочка идёт через SQLite."""
+    global _redis
+    if not REDIS_URL:
+        return None
+    if _redis is None:
+        try:
+            import redis.asyncio as aredis
+
+            _redis = aredis.from_url(REDIS_URL, socket_connect_timeout=1.5, socket_timeout=1.5)
+        except Exception:
+            _redis = None
+    return _redis
+
+
+def _cache_key(query: str) -> str:
+    return f"nnir:search:{query.strip().lower()}"
+
+
+async def _redis_get(query: str) -> list[dict] | None:
+    """Чтение из Redis. None — нет записи/Redis недоступен/битый JSON."""
+    r = get_redis()
+    if r is None:
+        return None
+    try:
+        raw = await r.get(_cache_key(query))
+        if not raw:
+            return None
+        data = json.loads(raw)
+        return data if isinstance(data, list) else None
+    except Exception:
+        return None
+
+
+async def _redis_set(query: str, titles: list[dict]) -> None:
+    """Запись в Redis с TTL 25 минут. Ошибки Redis не роняют поиск."""
+    r = get_redis()
+    if r is None:
+        return
+    try:
+        await r.set(_cache_key(query), json.dumps(titles, ensure_ascii=False), ex=SEARCH_CACHE_TTL_S)
+    except Exception:
+        pass
+
 
 def _omdb_search_sync(query: str) -> list[dict]:
     """Поиск по OMDB (s=query). Возвращает список сырых результатов."""
@@ -729,20 +778,34 @@ def external_to_title(omdb: dict, poster_local: str) -> dict:
 
 
 async def search_omdb_with_cache(conn: sqlite3.Connection, query: str) -> list[dict]:
-    """Поиск по OMDB + кеш в search_cache (TTL 25 мин).
-    При повторном запросе отдаём из БД, не дёргая API; постеры, найденные
-    впервые, скачиваются локально в external_titles."""
+    """Цепочка поиска по OMDB с двумя уровнями кеша:
+       1. Redis  — горячий кеш (TTL 25 мин, LRU-эвикция при переполнении);
+       2. SQLite — search_cache (TTL 25 мин, при превышении лимита — половина);
+       3. OMDB   — живой запрос, результат сохраняется в БД И в Redis.
+    Redis недоступен — цепочка автоматически идёт через SQLite + OMDB."""
+    norm_q = query.strip().lower()
+
+    # 1. Redis: мгновенный ответ, API и БД-запрос не нужны.
+    from_redis = await _redis_get(norm_q)
+    if from_redis is not None:
+        return from_redis
+
+    # 2. SQLite: кеш предыдущих поисков.
     now = datetime.now(timezone.utc)
-    row = conn.execute("SELECT results_json, created_at FROM search_cache WHERE query = ?", (query,)).fetchone()
+    row = conn.execute("SELECT results_json, created_at FROM search_cache WHERE query = ?", (norm_q,)).fetchone()
     if row:
         try:
             created = datetime.fromisoformat(row["created_at"])
             if (now - created).total_seconds() < SEARCH_CACHE_TTL_S:
-                return json.loads(row["results_json"])
+                titles = json.loads(row["results_json"])
+                # подогреваем Redis из БД — следующий запрос возьмёт кеш оттуда
+                await _redis_set(norm_q, titles)
+                return titles
         except (ValueError, json.JSONDecodeError):
             pass  # битый кеш — переспрашиваем
 
-    raw = await omdb_search(query)
+    # 3. OMDB: живой запрос + сохранение в БД и Redis.
+    raw = await omdb_search(norm_q)
     titles: list[dict] = []
     for r in raw:
         imdb = r.get("imdbID", "")
@@ -756,14 +819,15 @@ async def search_omdb_with_cache(conn: sqlite3.Connection, query: str) -> list[d
         titles.append(external_to_title(full or r, poster))
         conn.execute(
             "INSERT OR REPLACE INTO external_titles (imdb_id, omdb_json, poster_local, fetched_at, source_query) VALUES (?,?,?,?,?)",
-            (imdb, json.dumps(full or r, ensure_ascii=False), poster, now_iso(), query[:80]),
+            (imdb, json.dumps(full or r, ensure_ascii=False), poster, now_iso(), norm_q[:80]),
         )
     conn.execute(
         "INSERT OR REPLACE INTO search_cache (query, results_json, created_at) VALUES (?,?,?)",
-        (query, json.dumps(titles, ensure_ascii=False), now_iso()),
+        (norm_q, json.dumps(titles, ensure_ascii=False), now_iso()),
     )
     _prune_search_cache(conn)
     conn.commit()
+    await _redis_set(norm_q, titles)  # горячий слой для повторных запросов
     return titles
 
 
@@ -960,7 +1024,7 @@ def startup() -> None:
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "service": "nnir", "time": now_iso()}
+    return {"status": "ok", "service": "nnir", "time": now_iso(), "redis": "configured" if REDIS_URL else "off"}
 
 
 @app.get("/api/titles")
