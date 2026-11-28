@@ -25,7 +25,7 @@ import sqlite3
 import urllib.parse
 import urllib.request
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -153,6 +153,23 @@ CREATE TABLE IF NOT EXISTS omdb_cache (
     poster_local TEXT NOT NULL DEFAULT '',
     fetched_at  TEXT NOT NULL,
     error       TEXT
+);
+
+-- Внешние тайтлы, найденные через OMDB-поиск (по IMDb id). Отдельно от каталога,
+-- чтобы поисковые результаты не засоряли главную. Постер — локальная копия.
+CREATE TABLE IF NOT EXISTS external_titles (
+    imdb_id     TEXT PRIMARY KEY,
+    omdb_json   TEXT NOT NULL,
+    poster_local TEXT NOT NULL DEFAULT '',
+    fetched_at  TEXT NOT NULL,
+    source_query TEXT NOT NULL DEFAULT ''
+);
+
+-- Кеш поисковых запросов (OMDB-поиск): query -> json-результат, TTL 25 мин.
+CREATE TABLE IF NOT EXISTS search_cache (
+    query       TEXT PRIMARY KEY,
+    results_json TEXT NOT NULL,
+    created_at  TEXT NOT NULL
 );
 """
 
@@ -644,6 +661,163 @@ async def _periodic_omdb_refresh() -> None:
             pass  # тихий обход: сеть может отвалиться — сервер не роняем
 
 
+# --------------------------------------------------------------------------- #
+#  Поиск по OMDB с кешем (поисковый запрос -> внешние тайтлы -> БД)
+# --------------------------------------------------------------------------- #
+
+SEARCH_CACHE_TTL_S = 25 * 60      # TTL кеша поиска: 25 минут
+SEARCH_CACHE_MAX = 500            # при превышении чистим старые (половину)
+OMDB_SEARCH_PAGE = 1              # одна страница результатов
+
+
+def _omdb_search_sync(query: str) -> list[dict]:
+    """Поиск по OMDB (s=query). Возвращает список сырых результатов."""
+    if not OMDB_KEY:
+        return []
+    url = OMDB_API + "?" + urllib.parse.urlencode({
+        "s": query, "apikey": OMDB_KEY, "page": OMDB_SEARCH_PAGE,
+    })
+    try:
+        with urllib.request.urlopen(url, timeout=OMDB_TIMEOUT_S) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        if data.get("Response") == "True":
+            return data.get("Search", [])
+        return []
+    except Exception:
+        return []
+
+
+async def omdb_search(query: str) -> list[dict]:
+    """Поиск по OMDB без блокировки event loop."""
+    return await asyncio.to_thread(_omdb_search_sync, query)
+
+
+def external_to_title(omdb: dict, poster_local: str) -> dict:
+    """Сырой результат OMDB (поиск или полные данные) → модель Title фронта.
+    Если есть полные данные (plot=full) — рейтинг и описание попадают в карточку."""
+    # год из "2008–2013" -> 2008
+    year = 0
+    m = re.match(r"(\d{4})", (omdb.get("Year") or ""))
+    if m:
+        year = int(m.group(1))
+    rating = 0.0
+    try:
+        rating = round(float(omdb.get("imdbRating", 0) or 0), 1)
+    except (ValueError, TypeError):
+        pass
+    plot = omdb.get("Plot", "")
+    if plot in ("N/A", "N/A"):
+        plot = ""
+    return {
+        "id": omdb.get("imdbID", ""),
+        "title": omdb.get("Title", "Без названия"),
+        "year": year,
+        "genre": omdb.get("Genre", omdb.get("Type", "movie")).split(",")[0].strip(),
+        "rating": rating,
+        "category": "series" if omdb.get("Type") == "series" else "classic",
+        "description": plot,
+        "poster": poster_local or omdb.get("Poster", ""),
+        "likes": 0,
+        "addedAt": now_iso(),
+        "cast": [a.strip() for a in (omdb.get("Actors", "") or "").split(",") if a.strip()][:6],
+        "tags": [],
+        "awards": [],
+        "stills": [],
+        "external": True,                   # пометка: тайтл из внешнего поиска
+        "externalQuery": "",
+    }
+
+
+async def search_omdb_with_cache(conn: sqlite3.Connection, query: str) -> list[dict]:
+    """Поиск по OMDB + кеш в search_cache (TTL 25 мин).
+    При повторном запросе отдаём из БД, не дёргая API; постеры, найденные
+    впервые, скачиваются локально в external_titles."""
+    now = datetime.now(timezone.utc)
+    row = conn.execute("SELECT results_json, created_at FROM search_cache WHERE query = ?", (query,)).fetchone()
+    if row:
+        try:
+            created = datetime.fromisoformat(row["created_at"])
+            if (now - created).total_seconds() < SEARCH_CACHE_TTL_S:
+                return json.loads(row["results_json"])
+        except (ValueError, json.JSONDecodeError):
+            pass  # битый кеш — переспрашиваем
+
+    raw = await omdb_search(query)
+    titles: list[dict] = []
+    for r in raw:
+        imdb = r.get("imdbID", "")
+        if not imdb:
+            continue
+        # Полные данные (описание, рейтинг) — при первом поиске; постер — локально.
+        full = await omdb_title_by_id(imdb)
+        poster = ""
+        if full and full.get("Poster") and full["Poster"] != "N/A":
+            poster = await _download_poster(full["Poster"], imdb)
+        titles.append(external_to_title(full or r, poster))
+        conn.execute(
+            "INSERT OR REPLACE INTO external_titles (imdb_id, omdb_json, poster_local, fetched_at, source_query) VALUES (?,?,?,?,?)",
+            (imdb, json.dumps(full or r, ensure_ascii=False), poster, now_iso(), query[:80]),
+        )
+    conn.execute(
+        "INSERT OR REPLACE INTO search_cache (query, results_json, created_at) VALUES (?,?,?)",
+        (query, json.dumps(titles, ensure_ascii=False), now_iso()),
+    )
+    _prune_search_cache(conn)
+    conn.commit()
+    return titles
+
+
+async def omdb_title_by_id(imdb_id: str) -> dict | None:
+    """Полные данные тайтла по IMDb id (i=<id>), без блокировки event loop."""
+    if not OMDB_KEY or not imdb_id:
+        return None
+    url = OMDB_API + "?" + urllib.parse.urlencode({"i": imdb_id, "plot": "full", "apikey": OMDB_KEY})
+    try:
+        return await asyncio.to_thread(_omdb_title_by_id_sync, url)
+    except Exception:
+        return None
+
+
+def _omdb_title_by_id_sync(url: str) -> dict | None:
+    """Синхронный GET полного тайтла по id (в thread executor)."""
+    try:
+        with urllib.request.urlopen(url, timeout=OMDB_TIMEOUT_S) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        return data if data.get("Response") == "True" else None
+    except Exception:
+        return None
+
+
+def _prune_search_cache(conn: sqlite3.Connection) -> None:
+    """Чистка кеша поиска: удаляем записи СТАРШЕ TTL (25 мин); если записей
+    больше SEARCH_CACHE_MAX — оставляем свежайшую половину (эвикция, как в Redis)."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=SEARCH_CACHE_TTL_S)).isoformat()
+    conn.execute("DELETE FROM search_cache WHERE created_at < ?", (cutoff,))
+    count = conn.execute("SELECT COUNT(*) FROM search_cache").fetchone()[0]
+    if count > SEARCH_CACHE_MAX:
+        # удаляем половину самых старых
+        conn.execute(
+            """DELETE FROM search_cache WHERE query IN (
+                   SELECT query FROM search_cache ORDER BY created_at ASC LIMIT ?
+               )""",
+            (count - SEARCH_CACHE_MAX // 2,),
+        )
+
+
+def get_external_title(conn: sqlite3.Connection, imdb_id: str) -> dict | None:
+    """Детальная внешнего тайтла: из external_titles (постер локально)."""
+    row = conn.execute(
+        "SELECT omdb_json, poster_local FROM external_titles WHERE imdb_id = ?", (imdb_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        omdb = json.loads(row["omdb_json"])
+    except json.JSONDecodeError:
+        return None
+    return external_to_title(omdb, row["poster_local"] or "")
+
+
 def hash_password(password: str) -> str:
     salt = secrets.token_hex(8)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 100_000)
@@ -807,19 +981,32 @@ async def omdb_refresh():
 
 
 @app.get("/api/search")
-def search(q: str = "", conn: sqlite3.Connection = Depends(get_db)):
+async def search(q: str = "", conn: sqlite3.Connection = Depends(get_db)):
     """Полноценный поиск: морфология (рус/англ), транслитерация, синонимы,
-    все текстовые поля (название, жанр, теги, актёры, описание, номинации, AI).
+    все текстовые поля каталога + внешний поиск по OMDB (с кешем 25 мин):
+    если локальный каталог не дал результатов — запрос уходит в OMDB,
+    результаты сохраняются в БД (external_titles) и отдаются пользователю.
     Без q возвращает весь каталог (совместимо с CatalogService)."""
     rows = conn.execute("SELECT * FROM titles").fetchall()
     titles = [title_row_to_dict(r, conn) for r in rows]
-    return search_titles(titles, q)
+    local = search_titles(titles, q)
+
+    if q.strip() and OMDB_KEY:
+        # Внешний поиск: ищем в OMDB и кешируем результат в БД.
+        external = await search_omdb_with_cache(conn, q.strip()[:100])
+        known = {t["id"] for t in local}
+        local.extend(t for t in external if t["id"] not in known)
+    return local
 
 
 @app.get("/api/titles/{title_id}")
 def get_title(title_id: str, conn: sqlite3.Connection = Depends(get_db)):
     row = conn.execute("SELECT * FROM titles WHERE id = ?", (title_id,)).fetchone()
     if row is None:
+        # Внешний тайтл из OMDB-поиска (кеширован в external_titles).
+        ext = get_external_title(conn, title_id)
+        if ext is not None:
+            return ext
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
     return title_row_to_dict(row, conn)
 

@@ -96,13 +96,20 @@ export class CatalogService {
     return this.catalog$.pipe(filter((items) => items.length > 0));
   }
 
-  /** Один тайтл по id (из кеша — мгновенно, без лишних запросов).
-   * Пустой кеш не эмитит: ждём первую реальную загрузку каталога. */
+  /** Один тайтл по id. Сначала из кеша каталога — мгновенно; если там нет
+   * (внешний тайтл из OMDB-поиска) — запрос к /api/titles/{id}. */
   getById(id: string): Observable<Title | undefined> {
     return this.catalog$.pipe(
       filter((items) => items.length > 0),
       map((items) => items.find((t) => t.id === id)),
       distinctUntilChanged(),
+      switchMap((t) => {
+        if (t) return of(t);
+        // Внешний тайтл (OMDB): тянем детальную с сервера.
+        return this.http.get<Title>(`/api/titles/${encodeURIComponent(id)}`).pipe(
+          catchError(() => of(undefined)),
+        );
+      }),
     );
   }
 
