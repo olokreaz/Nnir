@@ -38,6 +38,8 @@
               <span [class]="'px-2 py-0.5 rounded-full border text-[11px] font-semibold ' +
                 (o.status === 'ready' ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40' :
                  o.status === 'error' ? 'bg-rose-500/15 text-rose-400 border-rose-500/40' :
+                 o.status === 'rejected' ? 'bg-rose-500/15 text-rose-400 border-rose-500/40' :
+                 o.status === 'pending_approval' ? 'bg-amber-500/15 text-amber-400 border-amber-500/40' :
                  o.status === 'downloading' ? 'bg-sky-500/15 text-sky-400 border-sky-500/40' :
                  'bg-surface2 text-mute border-border')">
                 {{ statusLabel(o) }}

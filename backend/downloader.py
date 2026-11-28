@@ -239,14 +239,19 @@ class DownloadWorker:
 
 def create_order(db: sqlite3.Connection, user_id, title_id, episode,
                  source, magnet, run_title, size_bytes: int = 0,
-                 alternatives: list[dict] | None = None) -> tuple[dict, bool]:
-    """Создать заказ. Возвращает (order, heavy): heavy=True — раздача >50 ГБ,
-    статус ставится pending_approval, воркер её не трогает, ждёт админа.
-    Аналоги (другие раздачи той же раздачи/тайтла) сохраняются для панели."""
+                 alternatives: list[dict] | None = None,
+                 force_pending: bool = False) -> tuple[dict, bool]:
+    """Создать заказ. Возвращает (order, awaiting): awaiting=True — заказ ждёт
+    одобрения админа и воркер его не трогает.
+      * подпись: раздача >50 ГБ (heavy) ИЛИ пользователь выбрал конкретную
+        раздачу (force_pending) — всегда на одобрение;
+      * иначе (автовыбор лучшей, маленький) — сразу в очередь.
+    Аналоги (другие раздачи того же тайтла) сохраняются для панели админа."""
     oid = "d-" + secrets.token_hex(8)
     now = _now_iso()
     heavy = size_bytes >= HEAVY_SIZE_BYTES
-    status = PENDING if heavy else QUEUED
+    awaiting = heavy or force_pending
+    status = PENDING if awaiting else QUEUED
     alts_json = json.dumps(alternatives or [], ensure_ascii=False)
     db.execute(
         "INSERT INTO downloads (id, user_id, title_id, episode, source, magnet, title, "
@@ -254,7 +259,7 @@ def create_order(db: sqlite3.Connection, user_id, title_id, episode,
         (oid, user_id, title_id, episode, source, magnet, run_title, status, now, now, alts_json),
     )
     db.commit()
-    return dict(db.execute("SELECT * FROM downloads WHERE id = ?", (oid,)).fetchone()), heavy
+    return dict(db.execute("SELECT * FROM downloads WHERE id = ?", (oid,)).fetchone()), awaiting
 
 
 def approve_order(db: sqlite3.Connection, order_id: str, admin_id: str,

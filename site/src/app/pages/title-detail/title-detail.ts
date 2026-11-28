@@ -159,12 +159,28 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
     );
   }
 
-  /** «Заказать»: поставить тайтл в очередь скачивания. */
+  /** «Заказать»: поставить тайтл в очередь скачивания (автовыбор лучшей). */
   order(): void {
     if (this.ordering() || this.myOrder() || !this.id) return;
     this.ordering.set(true);
     this.subs.add(
       this.ordersSvc.order(this.id).subscribe((o) => {
+        this.ordering.set(false);
+        if (o) {
+          this.myOrder.set(o);
+          this.ordersSvc.remember(o);
+        }
+      }),
+    );
+  }
+
+  /** «Заказать эту раздачу»: пользователь выбрал конкретный magnet из списка.
+   * Такой заказ всегда уходит на одобрение админа (не качается сам). */
+  orderThis(r: TorrentResult): void {
+    if (this.ordering() || this.myOrder() || !this.id || !r.magnet) return;
+    this.ordering.set(true);
+    this.subs.add(
+      this.ordersSvc.order(this.id, 1, r.magnet).subscribe((o) => {
         this.ordering.set(false);
         if (o) {
           this.myOrder.set(o);

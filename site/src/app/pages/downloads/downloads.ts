@@ -143,6 +143,8 @@ export class DownloadsComponent implements OnInit, OnDestroy {
       case 'downloading': return 'Скачивается';
       case 'ready': return 'Готов к просмотру';
       case 'error': return 'Ошибка';
+      case 'pending_approval': return 'Ждёт одобрения админа';
+      case 'rejected': return 'Отклонено';
       default: return o.status;
     }
   }

@@ -68,14 +68,15 @@ export class OrdersService {
     return this.http.get<Order[]>('/api/orders').pipe(apiErrors());
   }
 
-  /** Поставить тайтл в очередь. Магнет-источник сервер берёт из трекерного поиска. */
-  order(titleId: string, episode = 1): Observable<Order | null> {
+  /** Поставить тайтл в очередь. Без magnet — сервер выберет лучшую раздачу;
+   * с magnet — пользователь выбрал конкретную раздачу, всегда ждёт одобрения. */
+  order(titleId: string, episode = 1, magnet = ''): Observable<Order | null> {
     if (!this.tokens.get()) {
       this.router.navigate(['/auth']);
       return of(null);
     }
     return this.http
-      .post<{ order: Order }>('/api/orders', { titleId, episode })
+      .post<{ order: Order }>('/api/orders', { titleId, episode, magnet })
       .pipe(
         apiErrors(),
         map((res) => {

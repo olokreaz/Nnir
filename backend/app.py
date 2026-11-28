@@ -1454,6 +1454,9 @@ async def torrents(
 class OrderIn(BaseModel):
     title_id: str = Field(alias="titleId")
     episode: int = Field(ge=1, default=1)
+    # Выбранная пользователем раздача (magnet из списка «Где скачать»).
+    # Если передана — заказ всегда уходит на одобрение админа (force pending).
+    magnet: str = ""
 
     class Config:
         populate_by_name = True
@@ -1481,23 +1484,39 @@ async def order_torrent(body: OrderIn,
     if not items:
         raise HTTPException(status.HTTP_404_NOT_FOUND,
                             "Нет раздач на трекерах — заказ не создан.")
-    # По умолчанию берём раздачу с максимальным числом сидов (быстрее качается).
-    best = max(items, key=lambda t: t.get("seeds", 0))
-    # Аналоги: остальные магнетные раздачи этого тайтла (+ другие размеры копий) —
-    # админ может выбрать их в панели, если тяжёлый торрент надо заменить.
+
+    # Пользователь выбрал конкретную раздачу из списка «Где скачать».
+    chosen = body.magnet.strip()
+    if chosen:
+        best = next((t for t in items if t.get("magnet") == chosen), None)
+        if best is None:
+            # magnet валидируем: это должна быть раздача из свежего поиска.
+            raise HTTPException(status.HTTP_404_NOT_FOUND,
+                                "Раздача не найдена в текущем списке — обновите список и попробуйте снова.")
+        # Выбранная раздача ВСЕГДА идёт на одобрение админа (force_pending).
+        force_pending = True
+    else:
+        # Автовыбор: раздача с максимальным числом сидов (быстрее качается).
+        best = max(items, key=lambda t: t.get("seeds", 0))
+        # Без выбора пользователя: только тяжёлые (>50 ГБ) ждут одобрения.
+        force_pending = False
+
+    # Аналоги: остальные magnet-раздачи этого тайтла (+ другие размеры копий) —
+    # админ может выбрать их в панели, если выбранную надо заменить.
     alternatives = [
         {k: t.get(k, "") for k in ("tracker", "trackerName", "title", "size", "seeds", "magnet")}
         for t in items if t.get("magnet") and t["magnet"] != best.get("magnet")
     ][:6]
-    order, heavy = DLMOD.create_order(
+    order, awaiting = DLMOD.create_order(
         conn, user["id"], title_id, body.episode,
         best.get("source", ""), best.get("magnet", ""),
         best.get("title", row["title"]),
         size_bytes=best.get("sizeBytes") or 0,
         alternatives=alternatives,
+        force_pending=force_pending,
     )
-    # ответ включает флаг heavy, чтобы фронт показал «жду одобрения админа».
-    return {"order": DLMOD.order_info(conn, order["id"]), "started": not heavy, "heavy": heavy}
+    # ответ включает флаг awaiting, чтобы фронт показал «ждёт одобрения админа».
+    return {"order": DLMOD.order_info(conn, order["id"]), "started": not awaiting, "awaiting": awaiting}
 
 
 @app.delete("/api/orders/{order_id}")
