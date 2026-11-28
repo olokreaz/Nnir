@@ -451,10 +451,30 @@ POSTERS_DIR = DB_DIR / "posters"
 POSTERS_DIR.mkdir(exist_ok=True)
 
 _omdb_refresh_lock = asyncio.Lock()  # не даём параллельных обходов
+_omdb_refresh_task: asyncio.Task | None = None  # одна активная задача обхода
+_main_loop: asyncio.AbstractEventLoop | None = None  # loop главного потока uvicorn
 
 
-def _omdb_http(params: dict) -> dict | None:
-    """Один запрос к OMDB API. dict — найден; None — нет/ошибка/нет ключа."""
+async def _refresh_all_guarded() -> dict:
+    """Обход каталога с защитой от дублей: одна активная задача на процесс;
+    повторные вызовы (ленивые триггеры из GET, крон поверх ручного refresh)
+    пропускаются. Это защита от rate limit OMDB: даже при шквале запросов
+    на сайте к API уходит не более одного обхода за раз."""
+    global _omdb_refresh_task
+    current = asyncio.current_task()
+    if _omdb_refresh_task is not None and _omdb_refresh_task is not current and not _omdb_refresh_task.done():
+        return {"updated": 0, "skipped": 0, "note": "обход уже идёт — пропущен"}
+    if _omdb_refresh_task is None or _omdb_refresh_task.done():
+        _omdb_refresh_task = current
+    try:
+        return await refresh_all()
+    finally:
+        if _omdb_refresh_task is current:
+            _omdb_refresh_task = None
+
+
+def _omdb_http_sync(params: dict) -> dict | None:
+    """Синхронный запрос к OMDB API (вызывается в thread executor)."""
     if not OMDB_KEY:
         return None
     # Маппинг хранит читаемые ключи (title/year) — OMDB API ждёт t/y.
@@ -473,8 +493,13 @@ def _omdb_http(params: dict) -> dict | None:
         return None
 
 
-def _download_poster(url: str, catalog_id: str) -> str:
-    """Скачивает постер в backend/posters/<id>.(jpg|png); возвращает URL или ''."""
+async def _omdb_http(params: dict) -> dict | None:
+    """Один запрос к OMDB без блокировки event loop (в thread executor)."""
+    return await asyncio.to_thread(_omdb_http_sync, params)
+
+
+def _download_poster_sync(url: str, catalog_id: str) -> str:
+    """Синхронное скачивание постера (вызывается в thread executor)."""
     if not url or not url.startswith("http"):
         return ""
     try:
@@ -485,6 +510,11 @@ def _download_poster(url: str, catalog_id: str) -> str:
         return f"/posters/{catalog_id}{ext}"
     except Exception:
         return ""
+
+
+async def _download_poster(url: str, catalog_id: str) -> str:
+    """Скачивание постера без блокировки event loop."""
+    return await asyncio.to_thread(_download_poster_sync, url, catalog_id)
 
 
 def _apply_omdb_to_title(t: dict, omdb: dict, poster_local: str) -> dict:
@@ -506,12 +536,12 @@ def _apply_omdb_to_title(t: dict, omdb: dict, poster_local: str) -> dict:
     return t
 
 
-def refresh_single(catalog_id: str, conn: sqlite3.Connection) -> bool:
+async def refresh_single(catalog_id: str, conn: sqlite3.Connection) -> bool:
     """Обогащает один тайтл из OMDB (если есть в маппинге). True — обогатил."""
     params = TITLE_MAP.get(catalog_id)
     if not params or not OMDB_KEY:
         return False
-    omdb = _omdb_http(params)
+    omdb = await _omdb_http(params)
     iso = now_iso()
     if omdb is None:
         conn.execute(
@@ -521,7 +551,7 @@ def refresh_single(catalog_id: str, conn: sqlite3.Connection) -> bool:
         conn.commit()
         return False
 
-    poster = _download_poster(omdb.get("Poster", ""), catalog_id)
+    poster = await _download_poster(omdb.get("Poster", ""), catalog_id)
     conn.execute(
         "INSERT OR REPLACE INTO omdb_cache (title_id, omdb_json, poster_local, fetched_at) VALUES (?,?,?,?)",
         (catalog_id, json.dumps(omdb, ensure_ascii=False), poster, iso),
@@ -567,9 +597,11 @@ async def refresh_all() -> dict:
                     skipped += 1
                     continue
                 try:
-                    done += 1 if refresh_single(cid, conn) else 0
+                    done += 1 if await refresh_single(cid, conn) else 0
                 except Exception:
                     pass
+                # Вежливая пауза между запросами к OMDB (защита rate limit).
+                await asyncio.sleep(0.3)
             return {"updated": done, "skipped": skipped}
         finally:
             conn.close()
@@ -577,25 +609,37 @@ async def refresh_all() -> dict:
 
 def trigger_lazy_refresh() -> None:
     """Ленивый запуск обогащения из GET /api/titles: если нужен refresh —
-    стартуем фоновую задачу (не ждём, не блокируем ответ)."""
+    ставим ФОНОВУЮ задачу на главный loop (sync-роут бежит в threadpool,
+    поэтому create_task напрямую нельзя). Ответ не блокируется, повторные
+    вызовы не дублируют обход (guard в _refresh_all_guarded)."""
+    if not OMDB_KEY:
+        return
     conn = open_db()
     try:
-        if not OMDB_KEY or not _needs_refresh(conn):
+        if not _needs_refresh(conn):
             return
     finally:
         conn.close()
+    loop = _main_loop
+    if loop is None or loop.is_closed():
+        return
+    # is_refreshing: если задача уже выставлена (запуск/обход) — не спавним новую.
+    if _omdb_refresh_task is not None and not _omdb_refresh_task.done():
+        return
     try:
-        asyncio.get_running_loop().create_task(refresh_all())
+        loop.call_soon_threadsafe(lambda: loop.create_task(_refresh_all_guarded()))
     except RuntimeError:
-        pass  # вне event loop (например, в тестах) — пропускаем
+        pass  # loop закрывается между проверками — пропускаем
 
 
 async def _periodic_omdb_refresh() -> None:
-    """Крон внутри процесса: каждые OMDB_REFRESH_HOURS часов тихо обновляем."""
+    """Крон внутри процесса: каждые OMDB_REFRESH_HOURS часов тихо обновляем.
+    Идёт через guarded-обёртку — если прямо сейчас идёт lazy/ручной обход,
+    крон пропустит свой цикл (не дублируем запросы к OMDB)."""
     while True:
         await asyncio.sleep(OMDB_REFRESH_HOURS * 3600)
         try:
-            await refresh_all()
+            await _refresh_all_guarded()
         except Exception:
             pass  # тихий обход: сеть может отвалиться — сервер не роняем
 
@@ -729,9 +773,10 @@ def startup() -> None:
 
     # Крон: фоновый обход OMDB (обогащение реальными данными/постерами).
     if OMDB_KEY:
-        loop = asyncio.get_event_loop()
-        loop.create_task(_periodic_omdb_refresh())
-        loop.create_task(refresh_all())
+        global _main_loop
+        _main_loop = asyncio.get_event_loop()
+        _main_loop.create_task(_periodic_omdb_refresh())
+        _main_loop.create_task(_refresh_all_guarded())
         print("[omdb] ключ задан — каталог обогащается с OMDB API")
     else:
         print("[omdb] ключ OMDB не задан (NNIR_OMDB_KEY) — данные каталога без обогащения")
@@ -756,11 +801,9 @@ def list_titles(conn: sqlite3.Connection = Depends(get_db)):
 @app.post("/api/omdb/refresh")
 async def omdb_refresh():
     """Ручной запуск обогащения каталога из OMDB (фоново — не блокируем ответ)."""
-    try:
-        asyncio.get_running_loop().create_task(refresh_all())
-        return {"started": True, "note": "обогащение идёт в фоне — статус в omdb_cache"}
-    except RuntimeError:
-        return await refresh_all()
+    loop = asyncio.get_running_loop()
+    loop.create_task(_refresh_all_guarded())
+    return {"started": True, "note": "обогащение идёт в фоне — статус в omdb_cache"}
 
 
 @app.get("/api/search")
