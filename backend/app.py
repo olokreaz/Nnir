@@ -25,6 +25,7 @@ import sqlite3
 import urllib.parse
 import urllib.request
 import asyncio
+import difflib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -408,6 +409,35 @@ def _stem_match(query_variant: str, field_tokens: set[str]) -> bool:
     )
 
 
+# Порог похожести для «названия с опечатками» (difflib ratio).
+_FUZZY_RATIO = 0.72
+# Стём-сравнение даёт короткие корни — случайные анаграммы близки, порог выше.
+_FUZZY_STEM_RATIO = 0.80
+# Для коротких токенов (1-2 буквы) fuzzy не применяем — слишком шумно.
+_FUZZY_MIN_LEN = 4
+
+
+def _fuzzy_match(query_token: str, field_tokens: set[str]) -> bool:
+    """Частичное совпадение по похожести: «тажки» ~ «тяжкие», «интэрны» ~ «интерны».
+    Сравнивает токен запроса с каждым токеном поля через difflib.SequenceMatcher,
+    в т.ч. со стем-вариантами (но с более высоким порогом — иначе анаграммы
+    вроде «тажк»~«атак» дают ложные срабатывания)."""
+    if len(query_token) < _FUZZY_MIN_LEN:
+        return False
+    query_stem = stem_token(query_token)
+    for s in field_tokens:
+        if len(s) < _FUZZY_MIN_LEN:
+            continue
+        if not (set(query_token[:2]) & set(s[:2])):
+            continue
+        if difflib.SequenceMatcher(None, query_token, s).ratio() >= _FUZZY_RATIO:
+            return True
+        # Стеминг сокращает «тяжки»→«тяжк» и «тяжкие»→«тяжк» — похожесть растёт.
+        if difflib.SequenceMatcher(None, query_stem, stem_token(s)).ratio() >= _FUZZY_STEM_RATIO:
+            return True
+    return False
+
+
 def search_titles(rows: list[dict], query: str) -> list[dict]:
     """Ищет тайтлы по запросу, возвращает с сортировкой по релевантности."""
     q = query.strip().lower()
@@ -428,12 +458,18 @@ def search_titles(rows: list[dict], query: str) -> list[dict]:
         weak = idx["all"]
         hit = 0
         strong_hits = 0
-        for variants in q_variants:
+        for i, variants in enumerate(q_variants):
+            q_token = q_tokens[i]
             if any(_stem_match(v, strong) for v in variants):
                 hit += 1
                 strong_hits += 1
                 continue
-            if any(_stem_match(v, weak) for v in variants):
+            # Опечатки: похожее слово в названии/тегах/жанре.
+            if _fuzzy_match(q_token, strong):
+                hit += 1
+                strong_hits += 1
+                continue
+            if any(_stem_match(v, weak) for v in variants) or _fuzzy_match(q_token, weak):
                 hit += 1
         if hit == len(q_variants):
             # Релевантность: сильные поля важнее, длинные совпадения важнее.
@@ -736,9 +772,60 @@ def _omdb_search_sync(query: str) -> list[dict]:
         return []
 
 
+# Русские прокатные названия → английские (для внешнего поиска по OMDB,
+# который кириллицу не понимает). Ключ — как вводит пользователь.
+_RU_TO_EN_SEARCH = {
+    "во все тяжкие": "Breaking Bad",
+    "тетрадь смерти": "Death Note",
+    "атака титанов": "Attack on Titan",
+    "врата штейна": "Steins;Gate",
+    "стальной алхимик": "Fullmetal Alchemist",
+    "игра престолов": "Game of Thrones",
+    "шерлок": "Sherlock",
+    "миллиарды": "Billions",
+    "офис": "The Office",
+    "клинок, рассекающий демонов": "Demon Slayer",
+    "интерстеллар": "Interstellar",
+    "начало": "Inception",
+    "матрица": "The Matrix",
+    "бриллиантовая рука": "The Diamond Arm",
+    "джентльмены удачи": "Gentlemen of Fortune",
+    "служебный роман": "Office Romance",
+    "операция ы": "Operation Y",
+    "иван васильевич": "Ivan Vasilievich Changes Profession",
+}
+
+
 async def omdb_search(query: str) -> list[dict]:
-    """Поиск по OMDB без блокировки event loop."""
-    return await asyncio.to_thread(_omdb_search_sync, query)
+    """Поиск по OMDB без блокировки event loop. Кириллический запрос сначала
+    ищется по словарю русских названий, затем — транслитом (OMDB понимает только
+    латиницу), и только потом — как есть."""
+    candidates = [query]
+    has_cyrillic = any("\u0400" <= ch <= "\u04ff" for ch in query)
+    if has_cyrillic:
+        # 1) точное русское название из словаря
+        exact = _RU_TO_EN_SEARCH.get(query.strip().lower())
+        if exact:
+            candidates.insert(0, exact)
+        # 2) транслитерация
+        translit = translit_ru_to_lat(query)
+        if translit.strip() and translit != query:
+            candidates.append(translit.strip())
+
+    seen: set[str] = set()
+    results: list[dict] = []
+    for cand in candidates:
+        if not cand:
+            continue
+        batch = await asyncio.to_thread(_omdb_search_sync, cand)
+        for r in batch:
+            imdb = r.get("imdbID", "")
+            if imdb and imdb not in seen:
+                seen.add(imdb)
+                results.append(r)
+        if results and cand != query:
+            break  # нашли по словарю/транслиту — не дублируем живой запрос
+    return results
 
 
 def external_to_title(omdb: dict, poster_local: str) -> dict:
@@ -1055,8 +1142,10 @@ async def search(q: str = "", conn: sqlite3.Connection = Depends(get_db)):
     titles = [title_row_to_dict(r, conn) for r in rows]
     local = search_titles(titles, q)
 
-    if q.strip() and OMDB_KEY:
-        # Внешний поиск: ищем в OMDB и кешируем результат в БД.
+    # Внешний поиск (OMDB) — только если каталог НЕ дал результатов:
+    # когда локально уже что-то нашлось, внешние (в т.ч. транслитные) дубли не нужны.
+    if q.strip() and OMDB_KEY and not local:
+        # Внешний поиск: ищем в OMDB и кешируем результат в БД (+Redis).
         external = await search_omdb_with_cache(conn, q.strip()[:100])
         known = {t["id"] for t in local}
         local.extend(t for t in external if t["id"] not in known)
