@@ -51,6 +51,9 @@
               <div class="text-[11px] text-mute truncate">{{ u.email }}</div>
             </div>
             <a routerLink="/downloads" class="block px-3 py-2 rounded-xl text-sm hover:bg-surface2 transition">⬇ Мои загрузки</a>
+            @if (u.isAdmin) {
+              <a routerLink="/admin" class="block px-3 py-2 rounded-xl text-sm hover:bg-surface2 transition">🛡 Панель админа</a>
+            }
             <button (click)="logout()" class="w-full text-left px-3 py-2 rounded-xl text-sm text-neon-rose hover:bg-surface2 transition">Выйти</button>
           </div>
         </details>

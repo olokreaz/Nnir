@@ -32,6 +32,10 @@ QUEUED = "queued"
 DOWNLOADING = "downloading"
 READY = "ready"
 ERROR = "error"
+# Тяжёлая раздача (>50 ГБ): ждёт одобрения админа, воркер её НЕ трогает.
+PENDING = "pending_approval"
+# Порог «тяжёлый торрент» — большие копии (сериалы целиком, ремастеринг).
+HEAVY_SIZE_BYTES = 50 * 1024**3   # 50 ГБ
 
 ORDER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS downloads (
@@ -49,7 +53,8 @@ CREATE TABLE IF NOT EXISTS downloads (
     preview    TEXT NOT NULL DEFAULT '',     -- относительный путь к превью-кадру
     error      TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    alternatives_json TEXT NOT NULL DEFAULT '[]'   -- аналоги (другие magnet)
 );
 """
 
@@ -233,28 +238,88 @@ class DownloadWorker:
 # --------------------------------------------------------------------------- #
 
 def create_order(db: sqlite3.Connection, user_id, title_id, episode,
-                 source, magnet, run_title) -> dict:
+                 source, magnet, run_title, size_bytes: int = 0,
+                 alternatives: list[dict] | None = None) -> tuple[dict, bool]:
+    """Создать заказ. Возвращает (order, heavy): heavy=True — раздача >50 ГБ,
+    статус ставится pending_approval, воркер её не трогает, ждёт админа.
+    Аналоги (другие раздачи той же раздачи/тайтла) сохраняются для панели."""
     oid = "d-" + secrets.token_hex(8)
     now = _now_iso()
+    heavy = size_bytes >= HEAVY_SIZE_BYTES
+    status = PENDING if heavy else QUEUED
+    alts_json = json.dumps(alternatives or [], ensure_ascii=False)
     db.execute(
         "INSERT INTO downloads (id, user_id, title_id, episode, source, magnet, title, "
-        "status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (oid, user_id, title_id, episode, source, magnet, run_title, QUEUED, now, now),
+        "status, created_at, updated_at, alternatives_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (oid, user_id, title_id, episode, source, magnet, run_title, status, now, now, alts_json),
     )
     db.commit()
-    return dict(db.execute("SELECT * FROM downloads WHERE id = ?", (oid,)).fetchone())
+    return dict(db.execute("SELECT * FROM downloads WHERE id = ?", (oid,)).fetchone()), heavy
+
+
+def approve_order(db: sqlite3.Connection, order_id: str, admin_id: str,
+                  magnet: str = "", execute_now: bool = True) -> dict | None:
+    """Админ одобрил заказ: тяжёлый (pending_approval) переходит в очередь, при
+    необходимости подменяется magnet (админ мог выбрать аналог)."""
+    row = db.execute("SELECT * FROM downloads WHERE id = ?", (order_id,)).fetchone()
+    if not row:
+        return None
+    if row["status"] != PENDING:
+        return None  # трогаем только ожидающие одобрения
+    new_magnet = magnet or row["magnet"]
+    new_status = QUEUED if execute_now else PENDING
+    db.execute(
+        "UPDATE downloads SET status = ?, magnet = ?, updated_at = ? WHERE id = ?",
+        (new_status, new_magnet, _now_iso(), order_id),
+    )
+    db.commit()
+    updated = db.execute("SELECT * FROM downloads WHERE id = ?", (order_id,)).fetchone()
+    return dict(updated)
+
+
+def reject_order(db: sqlite3.Connection, order_id: str) -> dict | None:
+    """Админ отклонил тяжёлый заказ — остаётся rejected (воркер не трогает)."""
+    row = db.execute("SELECT * FROM downloads WHERE id = ?", (order_id,)).fetchone()
+    if not row:
+        return None
+    db.execute("UPDATE downloads SET status = 'rejected', updated_at = ? WHERE id = ?",
+               (_now_iso(), order_id))
+    db.commit()
+    updated = db.execute("SELECT * FROM downloads WHERE id = ?", (order_id,)).fetchone()
+    return dict(updated)
+
+
+def all_orders(db: sqlite3.Connection) -> list[dict]:
+    """Все заказы (для админ-панели), с именами пользователей."""
+    rows = db.execute(
+        """SELECT d.*, u.name AS user_name, u.email AS user_email
+           FROM downloads d LEFT JOIN users u ON u.id = d.user_id
+           ORDER BY d.created_at DESC"""
+    ).fetchall()
+    return [_order_dict(r) for r in rows]
 
 
 def order_info(db, order_id: str) -> dict | None:
     row = db.execute("SELECT * FROM downloads WHERE id = ?", (order_id,)).fetchone()
-    return dict(row) if row else None
+    return _order_dict(row) if row else None
 
 
 def orders_for_user(db, user_id: str) -> list[dict]:
     rows = db.execute(
         "SELECT * FROM downloads WHERE user_id = ? ORDER BY created_at DESC", (user_id,)
     ).fetchall()
-    return [dict(r) for r in rows]
+    return [_order_dict(r) for r in rows]
+
+
+def _order_dict(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    # alternatives_json — текстом в БД; фронту отдаём массив. Пустые magnet-мусор убираем.
+    try:
+        d["alternatives"] = json.loads(d.get("alternatives_json") or "[]")
+    except json.JSONDecodeError:
+        d["alternatives"] = []
+    d.pop("alternatives_json", None)
+    return d
 
 
 def delete_order(db, order_id: str, user_id: str) -> bool:

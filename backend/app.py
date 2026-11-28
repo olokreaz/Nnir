@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS users (
     email        TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     avatar_color TEXT NOT NULL,
+    is_admin     INTEGER NOT NULL DEFAULT 0,
     created_at   TEXT NOT NULL
 );
 
@@ -202,6 +203,12 @@ def init_db() -> None:
         "episode": "INTEGER NOT NULL DEFAULT 1",
         "position": "INTEGER NOT NULL DEFAULT 0",
         "duration": "INTEGER NOT NULL DEFAULT 0",
+    })
+    _migrate_add_columns(conn, "users", {
+        "is_admin": "INTEGER NOT NULL DEFAULT 0",
+    })
+    _migrate_add_columns(conn, "downloads", {
+        "alternatives_json": "TEXT NOT NULL DEFAULT '[]'",
     })
     conn.commit()
     conn.close()
@@ -1109,7 +1116,8 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def row_to_user(row: sqlite3.Row) -> dict:
-    return {"id": row["id"], "name": row["name"], "email": row["email"], "avatarColor": row["avatar_color"]}
+    return {"id": row["id"], "name": row["name"], "email": row["email"],
+            "avatarColor": row["avatar_color"], "isAdmin": bool(row["is_admin"])}
 
 
 def auth_required(authorization: str | None = Header(default=None),
@@ -1217,12 +1225,38 @@ app.add_middleware(
 app.mount("/posters", StaticFiles(directory=POSTERS_DIR), name="posters")
 
 
+def _ensure_admin() -> None:
+    """Назначаем админа: юзер из NNIR_ADMIN_EMAIL (если задан), иначе первый.
+    В учебном демо это делает панель доступной без ручной правки БД."""
+    conn = open_db()
+    try:
+        email = (_env.get("NNIR_ADMIN_EMAIL") or "").strip().lower()
+        if email:
+            conn.execute(
+                "UPDATE users SET is_admin = 1 WHERE lower(email) = ?", (email,)
+            )
+        else:
+            # нет env — первый зарегистрированный становится админом.
+            conn.execute(
+                "UPDATE users SET is_admin = 1 "
+                "WHERE id = (SELECT id FROM users ORDER BY created_at LIMIT 1)"
+            )
+        conn.commit()
+        cnt = conn.execute("SELECT COUNT(*) FROM users WHERE is_admin = 1").fetchone()[0]
+        print(f"[admin] админов: {cnt} (env NNIR_ADMIN_EMAIL или первый юзер)")
+    finally:
+        conn.close()
+
+
 @app.on_event("startup")
 def startup() -> None:
     init_db()
     inserted = seed_titles()
     if inserted:
         print(f"[seed] Каталог заполнен: {inserted} тайтлов из catalog.json")
+
+    # Админ: помечаем юзера из NNIR_ADMIN_EMAIL (если задан), иначе — первого.
+    _ensure_admin()
 
     # Торрент-движок: постоянный aria2-демон (JSON-RPC, только localhost) + воркер очереди.
     DLMOD.STREAMS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1447,11 +1481,23 @@ async def order_torrent(body: OrderIn,
     if not items:
         raise HTTPException(status.HTTP_404_NOT_FOUND,
                             "Нет раздач на трекерах — заказ не создан.")
+    # По умолчанию берём раздачу с максимальным числом сидов (быстрее качается).
     best = max(items, key=lambda t: t.get("seeds", 0))
-    order = DLMOD.create_order(conn, user["id"], title_id, body.episode,
-                               best.get("source", ""), best.get("magnet", ""),
-                               best.get("title", row["title"]))
-    return {"order": order, "started": True}
+    # Аналоги: остальные магнетные раздачи этого тайтла (+ другие размеры копий) —
+    # админ может выбрать их в панели, если тяжёлый торрент надо заменить.
+    alternatives = [
+        {k: t.get(k, "") for k in ("tracker", "trackerName", "title", "size", "seeds", "magnet")}
+        for t in items if t.get("magnet") and t["magnet"] != best.get("magnet")
+    ][:6]
+    order, heavy = DLMOD.create_order(
+        conn, user["id"], title_id, body.episode,
+        best.get("source", ""), best.get("magnet", ""),
+        best.get("title", row["title"]),
+        size_bytes=best.get("sizeBytes") or 0,
+        alternatives=alternatives,
+    )
+    # ответ включает флаг heavy, чтобы фронт показал «жду одобрения админа».
+    return {"order": DLMOD.order_info(conn, order["id"]), "started": not heavy, "heavy": heavy}
 
 
 @app.delete("/api/orders/{order_id}")
@@ -1462,6 +1508,55 @@ def cancel_order(order_id: str,
     if not DLMOD.delete_order(conn, order_id, user["id"]):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
     return {"deleted": True}
+
+
+# ------------------------------ Панель админа ------------------------------- #
+# Админ (флаг is_admin в users) управляет загрузками: видит все заказы,
+# одобряет/отклоняет тяжёлые (>50 ГБ), которые воркер не трогает, и может
+# выбрать аналог — другой magnet той же раздачи/тайтла.
+
+def admin_required(authorization: str | None = Header(default=None),
+                   conn: sqlite3.Connection = Depends(get_db)) -> sqlite3.Row:
+    """Как auth_required, но дополнительно проверяет флаг is_admin."""
+    user = auth_required(authorization, conn)
+    if not user["is_admin"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Нужны права администратора.")
+    return user
+
+
+@app.get("/api/admin/orders")
+def admin_orders(conn: sqlite3.Connection = Depends(get_db),
+                 user: sqlite3.Row = Depends(admin_required)):
+    """Все заказы для панели админа: статус, прогресс, размер, аналоги, автор."""
+    return DLMOD.all_orders(conn)
+
+
+class ApproveIn(BaseModel):
+    magnet: str = ""   # если админ выбрал аналог
+
+
+@app.post("/api/admin/orders/{order_id}/approve")
+def admin_approve(order_id: str, body: ApproveIn,
+                  conn: sqlite3.Connection = Depends(get_db),
+                  user: sqlite3.Row = Depends(admin_required)):
+    """Одобрить тяжёлый заказ → в очередь. Дополнительно можно заменить magnet
+    на аналог (другую копию тайтла из альтернатив)."""
+    order = DLMOD.approve_order(conn, order_id, user["id"], body.magnet)
+    if order is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            "Заказ не найден или не ждёт одобрения.")
+    return {"order": DLMOD.order_info(conn, order_id), "started": True}
+
+
+@app.post("/api/admin/orders/{order_id}/reject")
+def admin_reject(order_id: str,
+                 conn: sqlite3.Connection = Depends(get_db),
+                 user: sqlite3.Row = Depends(admin_required)):
+    """Отклонить тяжёлый заказ — помечается rejected, воркер не трогает."""
+    order = DLMOD.reject_order(conn, order_id)
+    if order is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден.")
+    return {"order": DLMOD.order_info(conn, order_id), "rejected": True}
 
 
 @app.get("/api/stream/{order_id}")

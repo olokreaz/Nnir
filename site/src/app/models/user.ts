@@ -5,4 +5,6 @@ export interface User {
   email: string;
   /** Градиент или инициалы для аватарки — на ПР3 будет URL. */
   avatarColor: string;
+  /** Права администратора (панель /admin). */
+  isAdmin?: boolean;
 }

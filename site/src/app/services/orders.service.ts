@@ -12,15 +12,33 @@ export interface Order {
   titleId: string;
   episode: number;
   source: string;
-  magnet: string;
   title: string;
-  status: 'queued' | 'downloading' | 'ready' | 'error';
+  status: 'queued' | 'downloading' | 'ready' | 'error' | 'pending_approval' | 'rejected';
   progress: number;
   filePath: string;
   fileSize: number;
   preview: string;
   error: string;
   createdAt: string;
+  /** Аналоги (другие magnet той же раздачи) — видны админу в панели. */
+  alternatives?: TorrentAlt[];
+}
+
+/** Одна альтернативная раздача (magnet) из трекерного поиска. */
+export interface TorrentAlt {
+  tracker: string;
+  trackerName: string;
+  title: string;
+  size: string;
+  seeds: number;
+  magnet: string;
+}
+
+/** Заказ в админ-панели: + автор + magnet (текущий исполнитель). */
+export interface AdminOrder extends Order {
+  userName?: string;
+  userEmail?: string;
+  magnet?: string;
 }
 
 /**
@@ -83,6 +101,28 @@ export class OrdersService {
   /** Полный URL видео-файла заказа (для <video src> или карточки плеера). */
   streamUrl(id: string): string {
     return `/api/stream/${id}`;
+  }
+
+  // -------- Панель админа --------
+
+  /** Все заказы (только для админа). */
+  adminAll(): Observable<AdminOrder[]> {
+    if (!this.tokens.get()) return of([]);
+    return this.http.get<AdminOrder[]>('/api/admin/orders').pipe(apiErrors());
+  }
+
+  /** Одобрить тяжёлый заказ; magnet — опционально выбранный аналог. */
+  approve(id: string, magnet = ''): Observable<boolean> {
+    return this.http
+      .post<{ started: boolean }>(`/api/admin/orders/${id}/approve`, { magnet })
+      .pipe(apiErrors(), map(() => true), catchError(() => of(false)));
+  }
+
+  /** Отклонить тяжёлый заказ. */
+  reject(id: string): Observable<boolean> {
+    return this.http
+      .post<{ rejected: boolean }>(`/api/admin/orders/${id}/reject`, {})
+      .pipe(apiErrors(), map(() => true), catchError(() => of(false)));
   }
 
   previewUrl(id: string): string | null {

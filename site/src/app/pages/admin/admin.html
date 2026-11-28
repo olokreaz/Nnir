@@ -1,0 +1,100 @@
+<main class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
+  <h1 class="text-2xl sm:text-3xl font-bold mb-1">Панель админа · загрузки</h1>
+  <p class="text-sm text-mute mb-6">
+    Все заказы пользователей. Тяжёлые (>50 ГБ) ждут одобрения и не качаются,
+    пока вы не разрешите — при одобрении можно выбрать аналог (другую копию тайтла).
+  </p>
+
+  @if (error()) {
+    <div class="rounded-2xl bg-rose-500/10 border border-rose-500/40 text-rose-400 p-4 text-sm mb-4">{{ error() }}</div>
+  }
+
+  @if (loading()) {
+    <div class="text-sm text-mute">Загрузка…</div>
+  } @else if (orders().length === 0) {
+    <div class="rounded-2xl bg-surface border border-border p-8 text-center text-mute">Загрузок пока нет.</div>
+  } @else {
+    <div class="space-y-3">
+      @for (o of orders(); track o.id) {
+        <div class="rounded-2xl bg-surface border border-border p-4"
+             [class.!border-amber-500/50]="o.status === 'pending_approval'"
+             [class.!border-emerald-500/40]="o.status === 'ready'"
+             [class.!border-rose-500/40]="o.status === 'error' || o.status === 'rejected'">
+          <!-- шапка строки -->
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span class="px-2 py-0.5 rounded-full border text-[11px] font-semibold
+                         {{ o.status === 'pending_approval' ? 'bg-amber-500/15 text-amber-400 border-amber-500/40' :
+                            o.status === 'ready' ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40' :
+                            o.status === 'error' ? 'bg-rose-500/15 text-rose-400 border-rose-500/40' :
+                            o.status === 'rejected' ? 'bg-rose-500/15 text-rose-400 border-rose-500/40' :
+                            o.status === 'downloading' ? 'bg-sky-500/15 text-sky-400 border-sky-500/40' :
+                            'bg-surface2 text-mute border-border' }}">
+              {{ statusLabel(o) }}
+            </span>
+            <span class="text-sm text-mute truncate">{{ o.userName || o.userEmail || '—' }}</span>
+            <span class="ml-auto text-[11px] text-mute shrink-0">{{ o.createdAt | date:'dd.MM HH:mm' }}</span>
+          </div>
+
+          <!-- название -->
+          <a [routerLink]="['/title', o.titleId]" class="mt-2 block font-semibold text-sm hover:text-neon-rose transition line-clamp-2">
+            {{ o.title || o.titleId }}
+          </a>
+          @if (o.episode > 1) {
+            <div class="text-xs text-mute mt-0.5">серия {{ o.episode }}</div>
+          }
+
+          <!-- метрики -->
+          <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-mute">
+            @if (o.fileSize) { <span>💾 {{ fmtSize(o) }}</span> }
+            @if (o.source) { <span>📡 {{ o.source }}</span> }
+            @if (o.status === 'error' && o.error) { <span class="text-rose-400/80 line-clamp-1">{{ o.error }}</span> }
+          </div>
+
+          <!-- прогресс -->
+          @if (o.status === 'downloading' || o.status === 'queued') {
+            <div class="mt-2 flex items-center gap-3">
+              <div class="flex-1 h-1.5 rounded-full bg-surface2 overflow-hidden">
+                <div class="h-full rounded-full bg-gradient-to-r from-neon-violet to-neon-rose transition-all duration-700"
+                     [style.width.%]="pct(o)"></div>
+              </div>
+              <span class="text-[11px] text-mute">{{ pct(o) }}%</span>
+            </div>
+          }
+
+          <!-- тяжёлый: одобрение + аналоги -->
+          @if (o.status === 'pending_approval') {
+            <div class="mt-3 rounded-xl bg-amber-500/5 border border-amber-500/30 p-3">
+              <div class="text-xs font-semibold text-amber-400 mb-2">⚠ Тяжёлая раздача — ждёт одобрения</div>
+              @if (o.magnet) {
+                <div class="text-[11px] text-mute truncate mb-2">текущий: {{ o.magnet }}</div>
+              }
+              @if (o.alternatives && o.alternatives.length > 0) {
+                <label class="text-[11px] text-mute">Аналоги (другие копии):</label>
+                <select class="mt-1 w-full rounded-lg bg-surface2 border border-border text-sm p-2"
+                        [value]="pick.get(o.id) || ''"
+                        (change)="pick.set(o.id, $any($event.target).value)">
+                  <option value="">— оставить текущий —</option>
+                  @for (a of o.alternatives; track a.magnet) {
+                    <option [value]="a.magnet">{{ a.title }} · {{ a.size }} · сиды {{ a.seeds }}</option>
+                  }
+                </select>
+              } @else {
+                <div class="text-[11px] text-mute">аналогов нет</div>
+              }
+              <div class="mt-3 flex gap-2">
+                <button (click)="approve(o)" [disabled]="busy() === o.id"
+                        class="px-3 py-1.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/40 text-xs font-semibold hover:bg-emerald-500/10 transition disabled:opacity-50 cursor-pointer">
+                  Одобрить и скачать
+                </button>
+                <button (click)="reject(o)" [disabled]="busy() === o.id"
+                        class="px-3 py-1.5 rounded-full bg-surface2 text-mute border border-border text-xs hover:text-rose-400 transition disabled:opacity-50 cursor-pointer">
+                  Отклонить
+                </button>
+              </div>
+            </div>
+          }
+        </div>
+      }
+    </div>
+  }
+</main>
