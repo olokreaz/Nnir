@@ -80,7 +80,7 @@ def open_db() -> sqlite3.Connection:
     # ждём освобождения блокировки, а не падаем с "database is locked".
     # (journal_mode=WAL переключается ОДИН раз в init_db — на каждом соединении
     #  PRAGMA journal_mode требует эксклюзивной блокировки и сам может упасть.)
-    conn.execute("PRAGMA busy_timeout = 8000")
+    conn.execute("PRAGMA busy_timeout = 15000")
     return conn
 
 
@@ -1609,6 +1609,74 @@ def _title_imdb_id(conn: sqlite3.Connection, title_id: str | None) -> str:
         return ""
 
 
+def tracker_query_for_title(conn: sqlite3.Connection, title_id: str, title: str = "") -> tuple[str, bool]:
+    """Какой запрос слать трекерам для тайтла (+флаг anime).
+    Для каталога — его название; для внешнего shi<id> (Shikimori) — латинское
+    имя франшизы без «Season N» (nyaa/rutor ищут «Mushoku Tensei», а не русское
+    «Реинкарнация безработного» и не полное «Jobless Reincarnation Season 3»)."""
+    if not title_id.startswith("shi"):
+        return (title or "").strip(), False
+    ext = get_external_title(conn, title_id)
+    if ext is None:
+        return (title or "").strip(), True
+    q = ext.get("english") or ""
+    if isinstance(q, list):
+        q = " ".join(q) if len(q) > 1 else (q[0] if q else "")
+    if not q.strip():
+        q = ext.get("title") or ""
+    base = re.split(r"[:—«(]", q)[0].strip()
+    base = re.sub(r"\s*(?:-?\s*[sS]eason\s*\d+|-\s*[sS]\d+)", "", base).strip()
+    return (base if len(base) >= 4 else q), True
+
+
+def _torrents_cached(conn: sqlite3.Connection, query: str, anime: bool,
+                     imdb_id: str = "") -> list[dict]:
+    """Раздачи из SQLite-кеша (торрентный кеш 20 мин). Пусто — живого нет,
+    но вызывающий (async) добьёт из трекеров. Единый читатель для торрентов
+    и заказа: чтобы несколько кликов «Заказать» не гоняли сеть параллельно
+    и не дрались за write-lock БД (было database is locked)."""
+    norm_q = query.strip().lower()
+    if not norm_q:
+        return []
+    now = datetime.now(timezone.utc)
+    row = conn.execute(
+        "SELECT results_json, created_at FROM torrent_cache WHERE query = ?", (norm_q,)
+    ).fetchone()
+    if not row:
+        return []
+    try:
+        created = datetime.fromisoformat(row["created_at"])
+        if (now - created).total_seconds() < TORRENT_CACHE_TTL_S:
+            return json.loads(row["results_json"])
+    except (ValueError, json.JSONDecodeError):
+        pass
+    return []
+
+
+async def _torrents_live(conn: sqlite3.Connection, query: str, anime: bool,
+                         imdb_id: str = "") -> list[dict]:
+    """Живой опрос трекеров + запись в кеш (Redis + SQLite)."""
+    items = await search_all_trackers(query, imdb_id=imdb_id, anime=anime)
+    norm_q = query.strip().lower()
+    if norm_q:
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO torrent_cache (query, results_json, created_at) VALUES (?,?,?)",
+                (norm_q, json.dumps(items, ensure_ascii=False), now_iso()),
+            )
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()  # воркер пишет — кеш подождёт следующего раза
+        r = get_redis()
+        if r is not None:
+            try:
+                await r.set(_torrent_cache_key(norm_q), json.dumps(items, ensure_ascii=False),
+                            ex=TORRENT_CACHE_TTL_S)
+            except Exception:
+                pass
+    return items
+
+
 @app.get("/api/torrents")
 async def torrents(
     q: str = "",
@@ -1621,39 +1689,22 @@ async def torrents(
     # Для тайтла берём имя как запрос (и для локального из titles, и для внешнего
     # из external_titles — иначе у внешних, вроде shi59193 «Реинкарнация
     # безработного», запрос пуст и трекеры отдают случайное «популярное»).
-    # Аниме ищем по ЛАТИНИЦЕ (Mushoku Tensei…): nyaa/rutor не понимают русского.
     imdb_id = _title_imdb_id(conn, title_id) if title_id else ""
     is_anime = False
     if not query and title_id:
-        ext = get_external_title(conn, title_id)
         if title_id.startswith("shi"):
-            is_anime = True
-            if ext:
-                # Приоритет: английское название > японское ромадзи > русское.
-                query = (ext.get("english") or "")
-                if isinstance(query, list):
-                    query = " ".join(query) if len(query) > 1 else (query[0] if query else "")
-                if not query.strip():
-                    query = ext.get("title") or ""
-                # Трекеры ищут по основному имени франшизы: полное «Mushoku Tensei:
-                # Jobless Reincarnation Season 3» слишком специфично → 0 раздач,
-                # а «Mushoku Tensei» находит все сезоны/части. Берём часть до «:»
-                # и выкидываем указания сезона.
-                base = re.split(r"[:—«(]", query)[0].strip()
-                base = re.sub(r"\s*(?:-?\s*[sS]eason\s*\d+|-\s*[sS]\d+)", "", base).strip()
-                if base and len(base) >= 4:
-                    query = base
+            query, is_anime = tracker_query_for_title(conn, title_id)
         else:
             row = conn.execute("SELECT title,category FROM titles WHERE id = ?", (title_id,)).fetchone()
             if row:
                 query = (row["title"] or "").strip()
                 is_anime = row["category"] == "anime"
     norm_q = query.strip().lower()
+    cache_key = _torrent_cache_key(norm_q) if norm_q else ""
+    r = get_redis()
 
     if norm_q:
-        # 1. Redis — горячий кеш.
-        cache_key = _torrent_cache_key(norm_q)
-        r = get_redis()
+        # 1. Redis — горячий кеш (быстрее SQLite).
         if r is not None:
             try:
                 raw = await r.get(cache_key)
@@ -1661,49 +1712,15 @@ async def torrents(
                     return json.loads(raw)
             except Exception:
                 pass
-        # 2. SQLite — кеш прошлых запросов.
-        now = datetime.now(timezone.utc)
-        row = conn.execute(
-            "SELECT results_json, created_at FROM torrent_cache WHERE query = ?", (norm_q,)
-        ).fetchone()
-        if row:
-            try:
-                created = datetime.fromisoformat(row["created_at"])
-                if (now - created).total_seconds() < TORRENT_CACHE_TTL_S:
-                    items = json.loads(row["results_json"])
-                    if r is not None:
-                        try:
-                            await r.set(cache_key, json.dumps(items, ensure_ascii=False),
-                                        ex=TORRENT_CACHE_TTL_S)
-                        except Exception:
-                            pass
-                    return items
-            except (ValueError, json.JSONDecodeError):
-                pass
 
-    # 3. Живой опрос трекеров (параллельно, каждый со своим таймаутом).
-    # is_anime → всегда опрашиваем nyaa (латинское имя аниме там ищется лучше).
-    items = await search_all_trackers(query, imdb_id=imdb_id, anime=is_anime)
-    if norm_q:
-        # Кеш — вторичная задача: если воркер держит write-lock БД (он качает и
-        # часто обновляет прогресс), не роняем ответ записью кеша — повторяем
-        # короткими попытками, в крайнем случае отдаём без кеша.
-        for attempt in range(3):
-            try:
-                conn.execute(
-                    "INSERT OR REPLACE INTO torrent_cache (query, results_json, created_at) VALUES (?,?,?)",
-                    (norm_q, json.dumps(items, ensure_ascii=False), now_iso()),
-                )
-                conn.commit()
-                break
-            except sqlite3.OperationalError:
-                conn.rollback()
-                if attempt == 2:
-                    break  # не смогли — отдаём как есть
-                await asyncio.sleep(0.3 + attempt * 0.3)
+    # 2. SQLite-кеш (общий с заказом) → живой опрос трекеров + запись.
+    items = _torrents_cached(conn, query, is_anime, imdb_id)
+    if not items and norm_q:
+        items = await _torrents_live(conn, query, is_anime, imdb_id)
         if r is not None:
             try:
-                await r.set(cache_key, json.dumps(items, ensure_ascii=False), ex=TORRENT_CACHE_TTL_S)
+                await r.set(cache_key, json.dumps(items, ensure_ascii=False),
+                            ex=TORRENT_CACHE_TTL_S)
             except Exception:
                 pass
     return items
@@ -1773,13 +1790,31 @@ async def order_torrent(body: OrderIn,
                         conn: sqlite3.Connection = Depends(get_db),
                         user: sqlite3.Row = Depends(auth_required)):
     """Поставить тайтл в очередь скачивания. Источник magnet — первый ответ
-    трекерного поиска с максимальным числом сидов."""
+    трекерного поиска с максимальным числом сидов.
+    Логика одобрения:
+      * АДМИН — качает сразу (без подтверждения): выбранная и автовыбор.
+      * Обычный юзер: выбранная раздача (concrete magnet) — на одобрение;
+        автовыбор — сразу в очередь, если раздача не тяжёлая (>50 ГБ)."""
     title_id = body.title_id
+    # Название тайтла: для каталога — из titles, для внешних (shi…/tt… /
+    # Shikimori/OMDB-поиск) — из external_titles (иначе 404 «Тайтл не найден»).
     row = conn.execute("SELECT title FROM titles WHERE id = ?", (title_id,)).fetchone()
-    if row is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
+    if row is not None:
+        run_title = row["title"]
+    else:
+        ext = get_external_title(conn, title_id)
+        if ext is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
+        run_title = ext.get("title") or title_id
     imdb_id = _title_imdb_id(conn, title_id)
-    items = await search_all_trackers(row["title"], imdb_id=imdb_id)
+    # Запрос для трекеров: у shi-тайтлов латинское имя франшизы (Mushoku Tensei),
+    # иначе nyaa/rutor не найдут аниме по русскому названию (было 404 «Нет раздач»).
+    track_q, is_anime = tracker_query_for_title(conn, title_id, run_title)
+    # Кеш раздач общий с «Где скачать»: живой опрос 20-30с не повторяем на каждый
+    # клик (5 кликов = 5 параллельных опросов → гонка INSERT → database is locked).
+    items = _torrents_cached(conn, track_q, is_anime, imdb_id)
+    if not items:
+        items = await _torrents_live(conn, track_q, is_anime, imdb_id)
     if not items:
         raise HTTPException(status.HTTP_404_NOT_FOUND,
                             "Нет раздач на трекерах — заказ не создан.")
@@ -1803,15 +1838,16 @@ async def order_torrent(body: OrderIn,
                             break
                 except json.JSONDecodeError:
                     continue
-            best = {"magnet": chosen, "source": "", "title": row["title"],
+            best = {"magnet": chosen, "source": "", "title": run_title,
                     "sizeBytes": size_cache, "seeds": 0, "tracker": "", "trackerName": ""}
-        # Выбранная раздача ВСЕГДА идёт на одобрение админа (force_pending).
-        force_pending = True
+        # Выбранная раздача: админ качает сразу, обычный юзер — на одобрение.
+        force_pending = not bool(user["is_admin"])
     else:
         # Автовыбор: раздача с максимальным числом сидов (быстрее качается).
         best = max(items, key=lambda t: t.get("seeds", 0))
         # Без выбора пользователя: только тяжёлые (>50 ГБ) ждут одобрения.
-        force_pending = False
+        # Админ не ждёт даже тяжёлые — он сам себе разрешение.
+        force_pending = bool(user["is_admin"]) is False and best.get("sizeBytes", 0) >= DLMOD.HEAVY_SIZE_BYTES
 
     # Аналоги: остальные magnet-раздачи этого тайтла (+ другие размеры копий) —
     # админ может выбрать их в панели, если выбранную надо заменить.
@@ -1822,7 +1858,7 @@ async def order_torrent(body: OrderIn,
     order, awaiting = DLMOD.create_order(
         conn, user["id"], title_id, body.episode,
         best.get("source", ""), best.get("magnet", ""),
-        best.get("title", row["title"]),
+        best.get("title", run_title),
         size_bytes=best.get("sizeBytes") or 0,
         alternatives=alternatives,
         force_pending=force_pending,

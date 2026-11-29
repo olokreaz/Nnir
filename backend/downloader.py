@@ -78,13 +78,19 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def db_path_of(db: sqlite3.Connection) -> Path:
+    """Путь БД из соединения (для отдельного короткого коннекта в create_order)."""
+    p = str(db.execute("PRAGMA database_list").fetchone()[2])
+    return Path(p)
+
+
 def open_db(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     # busy_timeout: воркер и HTTP-поиск пишут одновременно — ждём блокировку.
     # (WAL переключается один раз в app.init_db, не на каждом соединении.)
-    conn.execute("PRAGMA busy_timeout = 8000")
+    conn.execute("PRAGMA busy_timeout = 15000")
     conn.executescript(ORDER_SCHEMA)
     return conn
 
@@ -614,13 +620,29 @@ def create_order(db: sqlite3.Connection, user_id, title_id, episode,
     awaiting = heavy or force_pending
     status = PENDING if awaiting else QUEUED
     alts_json = json.dumps(alternatives or [], ensure_ascii=False)
-    db.execute(
-        "INSERT INTO downloads (id, user_id, title_id, episode, source, magnet, title, "
-        "status, created_at, updated_at, alternatives_json, torrent_size) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        (oid, user_id, title_id, episode, source, magnet, run_title, status, now, now, alts_json,
-         size_bytes or 0),
-    )
-    db.commit()
+    # Воркер качает и часто обновляет прогресс — INSERT может пересечься с ним
+    # («database is locked»). Пишем через ОТДЕЛЬНОЕ короткое соединение (вдруг
+    # HTTP-коннект держит свою транзакцию) и повторяем попытками.
+    last_err: Exception | None = None
+    for attempt in range(5):
+        try:
+            w = open_db(db_path_of(db))
+            try:
+                w.execute(
+                    "INSERT INTO downloads (id, user_id, title_id, episode, source, magnet, title, "
+                    "status, created_at, updated_at, alternatives_json, torrent_size) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (oid, user_id, title_id, episode, source, magnet, run_title, status, now, now, alts_json,
+                     size_bytes or 0),
+                )
+                w.commit()
+            finally:
+                w.close()
+            break
+        except sqlite3.OperationalError as e:
+            last_err = e
+            time.sleep(0.3 * (attempt + 1))
+    if last_err is not None:
+        raise last_err
     return _order_dict(db.execute("SELECT * FROM downloads WHERE id = ?", (oid,)).fetchone()), awaiting
 
 

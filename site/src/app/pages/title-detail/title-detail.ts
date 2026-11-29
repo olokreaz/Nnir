@@ -47,6 +47,9 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   /** Заказ «Где скачать → Заказать»: id созданного заказа / флаг процесса. */
   protected readonly ordering = signal(false);
   protected readonly myOrder = signal<Order | null>(null);
+  // Выбор способа заказа: модалка «Скачать сейчас / В очередь на одобрение»
+  // для обычного юзера (админ качает сразу, без подтверждения).
+  protected readonly orderModal = signal(false);
   // «Заглянуть в торрент»: какие файлы он тянет (раскрытие по magnet).
   // Кеш в Map: magnet -> {files, error} — сворачивание/разворачивание не грузит заново.
   protected readonly peekOpen = signal('');                       // magnet, чей список открыт
@@ -180,9 +183,16 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
     );
   }
 
-  /** «Заказать»: поставить тайтл в очередь скачивания (автовыбор лучшей). */
+  /** «Заказать»: поставить тайтл в очередь скачивания (автовыбор лучшей).
+   * Админ качает сразу (без одобрения); обычный юзер сначала выбирает
+   * способ — «скачать сейчас» или «в очередь на одобрение» (модалка). */
   order(): void {
     if (this.ordering() || this.myOrder() || !this.id) return;
+    // Не-админ: сначала выбор способа (модалка). Админу — сразу автовыбор.
+    if (!this.isAdmin()) {
+      this.orderModal.set(true);
+      return;
+    }
     this.ordering.set(true);
     this.subs.add(
       this.ordersSvc.order(this.id).subscribe((o) => {
@@ -191,6 +201,44 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
           this.myOrder.set(o);
           this.ordersSvc.remember(o);
         }
+      }),
+    );
+  }
+
+  /** «Скачать сейчас» (модалка): автовыбор лучшей раздачи, сразу в очередь. */
+  orderNow(): void {
+    this.orderModal.set(false);
+    this.ordering.set(true);
+    this.subs.add(
+      this.ordersSvc.order(this.id).subscribe((o) => {
+        this.ordering.set(false);
+        if (o) {
+          this.myOrder.set(o);
+          this.ordersSvc.remember(o);
+        }
+      }),
+    );
+  }
+
+  /** «В очередь на одобрение» (модалка): конкретная раздача → ждёт админа. */
+  orderQueued(): void {
+    this.orderModal.set(false);
+    // Берём лучшую по сидам из уже загруженного списка; если его нет —
+    // подгружаем раздачи и заказываем после (выбор конкретной раздачи).
+    const list = this.torrents();
+    if (list && list.length) {
+      const best = [...list].sort((a, b) => (b.seeds ?? 0) - (a.seeds ?? 0))[0];
+      this.orderThis(best);
+      return;
+    }
+    this.loadTorrents();
+    this.subs.add(
+      timer(500).pipe(switchMap(() => of(null))).subscribe(() => {
+        const again = this.torrents();
+        const best = again && again.length
+          ? [...again].sort((a, b) => (b.seeds ?? 0) - (a.seeds ?? 0))[0]
+          : null;
+        if (best) this.orderThis(best);
       }),
     );
   }
