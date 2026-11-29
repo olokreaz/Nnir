@@ -18,6 +18,7 @@ import asyncio
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,7 +55,9 @@ CREATE TABLE IF NOT EXISTS downloads (
     error      TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    alternatives_json TEXT NOT NULL DEFAULT '[]'   -- аналоги (другие magnet)
+    alternatives_json TEXT NOT NULL DEFAULT '[]',   -- аналоги (другие magnet)
+    torrent_size INTEGER NOT NULL DEFAULT 0,        -- заявленный размер раздачи
+    files_json   TEXT NOT NULL DEFAULT '[]'         -- видеофайлы торрента (серии)
 );
 """
 
@@ -99,6 +102,14 @@ def rpc_add_magnet(magnet: str, dir_path: str, gid_extra: str) -> str:
 
 def rpc_tell_status(gid: str) -> dict:
     return _rpc("aria2.tellStatus", [gid])
+
+
+def rpc_tell_active_gids() -> list:
+    """gid активных загрузок: tellActive возвращает список объектов с полем gid."""
+    res = _rpc("aria2.tellActive", [])
+    if not isinstance(res, list):
+        return []
+    return [g.get("gid") for g in res if isinstance(g, dict) and g.get("gid")]
 
 
 def rpc_remove(gid: str) -> None:
@@ -200,10 +211,18 @@ class DownloadWorker:
             self._set(oid, ERROR, error="медиа-файл не найден", progress=0.0)
             return
 
+        # Видеофайлы торрента = серии/части. Для админ-панели: сколько их, имена, размер.
+        vids = sorted(
+            (p for p in work.rglob("*") if p.is_file() and p.suffix.lower() in
+             {".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".mpg", ".ts", ".flv"}),
+            key=lambda p: p.stat().st_size, reverse=True,
+        )
+        files_info = [{"name": p.name, "size": p.stat().st_size} for p in vids]
+
         preview, fsize = await asyncio.to_thread(self._make_preview, target)
         rel = preview.relative_to(STREAMS_DIR).as_posix() if preview else ""
         self._set(oid, READY, progress=1.0, file_path=str(target), file_size=fsize,
-                  preview=rel)
+                  preview=rel, files_json=json.dumps(files_info, ensure_ascii=False))
 
     def _pick_media_file(self, files: list[Path]) -> Path | None:
         # Только видео — цель стрим на сайт. Не-видео (pdf/zip) не подходит:
@@ -255,11 +274,12 @@ def create_order(db: sqlite3.Connection, user_id, title_id, episode,
     alts_json = json.dumps(alternatives or [], ensure_ascii=False)
     db.execute(
         "INSERT INTO downloads (id, user_id, title_id, episode, source, magnet, title, "
-        "status, created_at, updated_at, alternatives_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (oid, user_id, title_id, episode, source, magnet, run_title, status, now, now, alts_json),
+        "status, created_at, updated_at, alternatives_json, torrent_size) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (oid, user_id, title_id, episode, source, magnet, run_title, status, now, now, alts_json,
+         size_bytes or 0),
     )
     db.commit()
-    return dict(db.execute("SELECT * FROM downloads WHERE id = ?", (oid,)).fetchone()), awaiting
+    return _order_dict(db.execute("SELECT * FROM downloads WHERE id = ?", (oid,)).fetchone()), awaiting
 
 
 def approve_order(db: sqlite3.Connection, order_id: str, admin_id: str,
@@ -279,7 +299,7 @@ def approve_order(db: sqlite3.Connection, order_id: str, admin_id: str,
     )
     db.commit()
     updated = db.execute("SELECT * FROM downloads WHERE id = ?", (order_id,)).fetchone()
-    return dict(updated)
+    return _order_dict(updated)
 
 
 def reject_order(db: sqlite3.Connection, order_id: str) -> dict | None:
@@ -291,7 +311,7 @@ def reject_order(db: sqlite3.Connection, order_id: str) -> dict | None:
                (_now_iso(), order_id))
     db.commit()
     updated = db.execute("SELECT * FROM downloads WHERE id = ?", (order_id,)).fetchone()
-    return dict(updated)
+    return _order_dict(updated)
 
 
 def all_orders(db: sqlite3.Connection) -> list[dict]:
@@ -318,12 +338,24 @@ def orders_for_user(db, user_id: str) -> list[dict]:
 
 def _order_dict(row: sqlite3.Row) -> dict:
     d = dict(row)
-    # alternatives_json — текстом в БД; фронту отдаём массив. Пустые magnet-мусор убираем.
+    # snake_case из БД → camelCase (ожидает фронт): date, file, title, author, torrent.
+    for k in ("created_at", "updated_at", "file_path", "file_size", "title_id",
+              "user_name", "user_email", "torrent_size"):
+        if k in d:
+            camel = "".join(p.capitalize() if i else p
+                            for i, p in enumerate(k.split("_")))
+            d[camel] = d.pop(k)
+    # alternatives_json — текстом в БД; фронту отдаём массив.
     try:
         d["alternatives"] = json.loads(d.get("alternatives_json") or "[]")
     except json.JSONDecodeError:
         d["alternatives"] = []
+    try:
+        d["files"] = json.loads(d.get("files_json") or "[]")
+    except json.JSONDecodeError:
+        d["files"] = []
     d.pop("alternatives_json", None)
+    d.pop("files_json", None)
     return d
 
 
@@ -335,4 +367,27 @@ def delete_order(db, order_id: str, user_id: str) -> bool:
         return False
     db.execute("DELETE FROM downloads WHERE id = ?", (order_id,))
     db.commit()
+    return True
+
+
+def admin_delete_order(db: sqlite3.Connection, order_id: str) -> bool:
+    """Админ удаляет ЛЮБОЙ заказ вместе со скачанными файлами с диска."""
+    row = db.execute("SELECT * FROM downloads WHERE id = ?", (order_id,)).fetchone()
+    if not row:
+        return False
+    # сначала убираем из очереди aria2 (если качается) — по каталогу заказа
+    if row["status"] == DOWNLOADING:
+        try:
+            for g in rpc_tell_active_gids():
+                st = rpc_tell_status(g)
+                if st.get("dir", "").endswith(order_id):
+                    rpc_remove(g)
+        except Exception:
+            pass
+    db.execute("DELETE FROM downloads WHERE id = ?", (order_id,))
+    db.commit()
+    # файлы с диска: каталог /srv/streams/<order_id>
+    work = STREAMS_DIR / order_id
+    if work.exists():
+        shutil.rmtree(work, ignore_errors=True)
     return True

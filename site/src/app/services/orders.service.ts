@@ -34,11 +34,15 @@ export interface TorrentAlt {
   magnet: string;
 }
 
-/** Заказ в админ-панели: + автор + magnet (текущий исполнитель). */
+/** Заказ в админ-панели: + автор + magnet (текущий исполнитель) + файлы/размер. */
 export interface AdminOrder extends Order {
   userName?: string;
   userEmail?: string;
   magnet?: string;
+  /** Заявленный размер раздачи (из трекера). */
+  torrentSize?: number;
+  /** Видеофайлы торрента (= серии): [{name, size}]. */
+  files?: { name: string; size: number }[];
 }
 
 /**
@@ -123,6 +127,13 @@ export class OrdersService {
   reject(id: string): Observable<boolean> {
     return this.http
       .post<{ rejected: boolean }>(`/api/admin/orders/${id}/reject`, {})
+      .pipe(apiErrors(), map(() => true), catchError(() => of(false)));
+  }
+
+  /** Админ: удалить заказ полностью (БД + файлы с диска). */
+  adminDelete(id: string): Observable<boolean> {
+    return this.http
+      .delete<{ deleted: boolean }>(`/api/admin/orders/${id}`)
       .pipe(apiErrors(), map(() => true), catchError(() => of(false)));
   }
 

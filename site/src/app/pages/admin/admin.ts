@@ -88,17 +88,42 @@ export class AdminComponent implements OnInit, OnDestroy {
     );
   }
 
+  /** Админ удаляет заказ вместе с файлами. */
+  deleteOrder(o: AdminOrder): void {
+    if (!confirm(`Удалить заказ «${o.title || o.id}» и файлы с диска?`)) return;
+    this.busy.set(o.id);
+    this.subs.add(
+      this.ordersSvc.adminDelete(o.id).subscribe((ok) => {
+        this.busy.set('');
+        if (ok) this.refresh();
+      }),
+    );
+  }
+
   pct(o: AdminOrder): number {
     return Math.round((o.progress ?? 0) * 100);
   }
 
   fmtSize(o: AdminOrder): string {
-    const b = o.fileSize ?? 0;
+    return AdminComponent.bytes(o.fileSize ?? 0);
+  }
+
+  /** Размер раздачи (заявленный трекером). */
+  fmtTorrentSize(o: AdminOrder): string {
+    return AdminComponent.bytes(o.torrentSize ?? 0);
+  }
+
+  static bytes(b: number): string {
     if (!b) return '';
     const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
     let i = 0, v = b;
     while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
     return `${v.toFixed(1)} ${u[i]}`;
+  }
+
+  /** Для шаблона: размер файла из составного списка. */
+  fileSize(f: { name: string; size: number }): string {
+    return AdminComponent.bytes(f.size);
   }
 
   statusLabel(o: AdminOrder): string {

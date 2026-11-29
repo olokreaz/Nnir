@@ -209,6 +209,8 @@ def init_db() -> None:
     })
     _migrate_add_columns(conn, "downloads", {
         "alternatives_json": "TEXT NOT NULL DEFAULT '[]'",
+        "torrent_size": "INTEGER NOT NULL DEFAULT 0",
+        "files_json": "TEXT NOT NULL DEFAULT '[]'",
     })
     conn.commit()
     conn.close()
@@ -1490,9 +1492,22 @@ async def order_torrent(body: OrderIn,
     if chosen:
         best = next((t for t in items if t.get("magnet") == chosen), None)
         if best is None:
-            # magnet валидируем: это должна быть раздача из свежего поиска.
-            raise HTTPException(status.HTTP_404_NOT_FOUND,
-                                "Раздача не найдена в текущем списке — обновите список и попробуйте снова.")
+            # Magnet из свежего поиска мог не вернуться (запрос/кеш раздач разошлись) —
+            # не отвергаем выбор: берём размер из кеша раздач или используем как есть.
+            size_cache = 0
+            cached = conn.execute(
+                "SELECT results_json FROM torrent_cache"
+            ).fetchall()
+            for crow in cached:
+                try:
+                    for t in json.loads(crow["results_json"]):
+                        if t.get("magnet") == chosen:
+                            size_cache = t.get("sizeBytes") or 0
+                            break
+                except json.JSONDecodeError:
+                    continue
+            best = {"magnet": chosen, "source": "", "title": row["title"],
+                    "sizeBytes": size_cache, "seeds": 0, "tracker": "", "trackerName": ""}
         # Выбранная раздача ВСЕГДА идёт на одобрение админа (force_pending).
         force_pending = True
     else:
@@ -1576,6 +1591,16 @@ def admin_reject(order_id: str,
     if order is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден.")
     return {"order": DLMOD.order_info(conn, order_id), "rejected": True}
+
+
+@app.delete("/api/admin/orders/{order_id}")
+def admin_delete(order_id: str,
+                 conn: sqlite3.Connection = Depends(get_db),
+                 user: sqlite3.Row = Depends(admin_required)):
+    """Админ удаляет заказ полностью: из БД + скачанные файлы с диска."""
+    if not DLMOD.admin_delete_order(conn, order_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден.")
+    return {"deleted": True}
 
 
 @app.get("/api/stream/{order_id}")

@@ -101,6 +101,20 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
     // Комментарии.
     this.subs.add(this.commentsSvc.byTitle(id).subscribe((c) => this.comments.set(c)));
 
+    // Существующий заказ на этот тайтл (у авторизованного): если есть — кнопка
+    // «Заказать» блокируется, вместо неё показывается статус «в обработке».
+    if (!this.isGuest()) {
+      this.subs.add(
+        this.ordersSvc.list().subscribe((orders) => {
+          const mine = orders.find((o) => o.titleId === id);
+          if (mine) {
+            this.myOrder.set(mine);
+            this.ordersSvc.remember(mine);
+          }
+        }),
+      );
+    }
+
     // Похожие: сервер подбирает локально (каталог) + в фоне из OMDB.
     // Сразу зовём /similar — вернёт локальные мгновенно; повтор через 4с
     // подхватит внешние, которые сервер докешировал после открытия детальной.
