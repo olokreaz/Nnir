@@ -9,6 +9,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Каталог копируем рядом с app.py — seed заполнит БД при первом старте.
 COPY backend/app.py ./
 COPY backend/omdb.py ./
+COPY backend/shikimori.py ./
 COPY backend/trackers.py ./
 COPY backend/downloader.py ./
 COPY site/public/catalog.json ./catalog.json

@@ -13,6 +13,12 @@ services:
     container_name: nnir-api
     env_file:
       - ./backend/omdb.env
+    # shikimori.one не резолвится через внешний DNS в этом окружении
+    # (NXDOMAIN от 8.8.8.8/1.1.1.1 — сетевая фильтрация), а хост знает
+    # Cloudflare-IP. Фиксируем их: аниме-поиск работает независимо от DNS.
+    extra_hosts:
+      - "shikimori.one:104.21.30.148"
+      - "shikimori.one:172.67.173.45"
     environment:
       REDIS_URL: redis://redis:6379/0
       # Кто админ (email). Пусто = первый зарегистрированный пользователь.

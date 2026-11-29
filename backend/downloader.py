@@ -75,6 +75,9 @@ def open_db(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # busy_timeout: воркер и HTTP-поиск пишут одновременно — ждём блокировку.
+    # (WAL переключается один раз в app.init_db, не на каждом соединении.)
+    conn.execute("PRAGMA busy_timeout = 8000")
     conn.executescript(ORDER_SCHEMA)
     return conn
 

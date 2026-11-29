@@ -76,6 +76,11 @@ def open_db() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # busy_timeout: воркер скачивания и HTTP-запросы пишут в БД одновременно —
+    # ждём освобождения блокировки, а не падаем с "database is locked".
+    # (journal_mode=WAL переключается ОДИН раз в init_db — на каждом соединении
+    #  PRAGMA journal_mode требует эксклюзивной блокировки и сам может упасть.)
+    conn.execute("PRAGMA busy_timeout = 8000")
     return conn
 
 
@@ -197,6 +202,12 @@ CREATE TABLE IF NOT EXISTS torrent_cache (
 
 def init_db() -> None:
     conn = open_db()
+    # WAL один раз при старте (эксклюзивная операция — не на каждом коннекте):
+    # воркер скачивания и HTTP-пишущие роуты работают без "database is locked".
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+    except sqlite3.Error:
+        pass
     conn.executescript(SCHEMA)
     # Миграции: добавляем новые колонки в уже существующие таблицы.
     _migrate_add_columns(conn, "watch_progress", {
@@ -537,6 +548,7 @@ def search_titles(rows: list[dict], query: str) -> list[dict]:
 # сайт не зависит от внешней сети.
 
 from omdb import OMDB_API, TITLE_MAP  # noqa: E402  (маппинг каталог -> OMDB-запрос)
+import shikimori as SHIKI  # noqa: E402  (аниме: русские названия/описания, второй источник)
 
 OMDB_KEY = os.environ.get("NNIR_OMDB_KEY", "").strip()
 OMDB_REFRESH_HOURS = 6          # крон-период
@@ -600,7 +612,8 @@ def _download_poster_sync(url: str, catalog_id: str) -> str:
     try:
         ext = ".png" if "png" in url.lower() else ".jpg"
         target = POSTERS_DIR / f"{catalog_id}{ext}"
-        with urllib.request.urlopen(url, timeout=OMDB_TIMEOUT_S) as r:
+        req = urllib.request.Request(url, headers={"User-Agent": "NNIR/0.1 (student project)"})
+        with urllib.request.urlopen(req, timeout=OMDB_TIMEOUT_S) as r:
             target.write_bytes(r.read())
         return f"/posters/{catalog_id}{ext}"
     except Exception:
@@ -632,7 +645,9 @@ def _apply_omdb_to_title(t: dict, omdb: dict, poster_local: str) -> dict:
 
 
 async def refresh_single(catalog_id: str, conn: sqlite3.Connection) -> bool:
-    """Обогащает один тайтл из OMDB (если есть в маппинге). True — обогатил."""
+    """Обогащает один тайтл из OMDB (если есть в маппинге). True — обогатил.
+    Аниме дополнительно пробуем обогатить через Shikimori — русские описания
+    и жанры ценнее английского OMDB-плота (последнее слово за Shikimori)."""
     params = TITLE_MAP.get(catalog_id)
     if not params or not OMDB_KEY:
         return False
@@ -655,6 +670,22 @@ async def refresh_single(catalog_id: str, conn: sqlite3.Connection) -> bool:
     row = conn.execute("SELECT * FROM titles WHERE id = ?", (catalog_id,)).fetchone()
     if row:
         t = _apply_omdb_to_title(title_row_to_dict(row, conn), omdb, poster)
+        # Аниме: пробуем Shikimori — русское описание/жанры/постер поверх OMDB.
+        if (row["category"] or "") == "anime":
+            shiki = await asyncio.to_thread(
+                SHIKI.search_sync, (row["title"] or "").strip()[:60])
+            if shiki and shiki[0].get("id"):
+                full = await asyncio.to_thread(SHIKI.title_sync, int(shiki[0]["id"])) or shiki[0]
+                sp = await _download_poster(SHIKI._poster_url(full), catalog_id + "-shi")
+                st = SHIKI.to_title(full, sp)
+                t["description"] = st["description"] or t["description"]
+                t["genre"] = st["genre"] or t["genre"]
+                t["cast"] = st["cast"] or t["cast"]
+                if st["poster"]:
+                    t["poster"] = st["poster"]
+                if st["rating"]:
+                    t["rating"] = st["rating"]
+                t["tags"] = st["tags"] or t["tags"]
         conn.execute(
             "UPDATE titles SET description=?, rating=?, cast_json=?, poster=? WHERE id=?",
             (t["description"], t["rating"], json.dumps(t["cast"], ensure_ascii=False), t["poster"], catalog_id),
@@ -991,14 +1022,103 @@ def _prune_search_cache(conn: sqlite3.Connection) -> None:
         # удаляем половину самых старых
         conn.execute(
             """DELETE FROM search_cache WHERE query IN (
-                   SELECT query FROM search_cache ORDER BY created_at ASC LIMIT ?
-               )""",
+                  SELECT query FROM search_cache ORDER BY created_at ASC LIMIT ?
+              )""",
             (count - SEARCH_CACHE_MAX // 2,),
         )
 
 
+# --------------------------------------------------------------------------- #
+#  Shikimori — аниме-источник (русские названия/описания, в отличие от OMDB)
+# --------------------------------------------------------------------------- #
+# OMDB по аниме слаб: нет русских названий, описания скудные, постеры часто
+# отсутствуют. Shikimori (shikimori.one) — русскоязычная база аниме: русские
+# названия, описания, жанры, оценки, постеры, сезоны. Ищем так же с кешем:
+# Redis -> SQLite (search_cache с префиксом "shiki:") -> живой API.
+
+SHIKI_CACHE_TTL_S = 6 * 3600      # аниме-данные живут дольше: 6 часов
+SHIKI_CACHE_MAX = 400
+
+
+def _prune_shiki_cache(conn: sqlite3.Connection) -> None:
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=SHIKI_CACHE_TTL_S)).isoformat()
+    conn.execute("DELETE FROM search_cache WHERE query LIKE 'shiki:%' AND created_at < ?", (cutoff,))
+    count = conn.execute("SELECT COUNT(*) FROM search_cache WHERE query LIKE 'shiki:%'").fetchone()[0]
+    if count > SHIKI_CACHE_MAX:
+        conn.execute(
+            """DELETE FROM search_cache WHERE query IN (
+                  SELECT query FROM search_cache WHERE query LIKE 'shiki:%'
+                  ORDER BY created_at ASC LIMIT ?
+              )""",
+            (count - SHIKI_CACHE_MAX // 2,),
+        )
+
+
+async def search_shikimori_with_cache(conn: sqlite3.Connection, query: str) -> list[dict]:
+    """Поиск аниме по Shikimori с кешем (Redis -> SQLite -> API), как OMDB-цепочка.
+    Результаты — в формате Title (external_to_title), id = 'shi<id>'."""
+    norm_q = query.strip().lower()
+    cache_key = f"shiki:{norm_q}"
+
+    from_redis = await _redis_get(cache_key)
+    if from_redis is not None:
+        return from_redis
+
+    now = datetime.now(timezone.utc)
+    row = conn.execute("SELECT results_json, created_at FROM search_cache WHERE query = ?", (cache_key,)).fetchone()
+    if row:
+        try:
+            created = datetime.fromisoformat(row["created_at"])
+            if (now - created).total_seconds() < SHIKI_CACHE_TTL_S:
+                titles = json.loads(row["results_json"])
+                await _redis_set(cache_key, titles)
+                return titles
+        except (ValueError, json.JSONDecodeError):
+            pass
+
+    # Живой запрос: ищем русское/английское название в Shikimori.
+    raw = await asyncio.to_thread(SHIKI.search_sync, query)
+    titles: list[dict] = []
+    if raw:
+        # Полные данные (описание, жанры) и постеры качаем ПАРАЛЛЕЛЬНО —
+        # иначе первый поиск аниме висит по 20+ секунд (5 тайтлов × 2 запроса).
+        async def enrich(anime: dict) -> tuple[dict, str] | None:
+            sid = anime.get("id")
+            if not sid:
+                return None
+            try:
+                full = await asyncio.to_thread(SHIKI.title_sync, int(sid)) or anime
+            except (TypeError, ValueError):
+                full = anime
+            poster = ""
+            poster_url = SHIKI._poster_url(full)
+            if poster_url.startswith("http"):
+                poster = await _download_poster(poster_url, f"shi{sid}")
+            return full, poster
+
+        enriched = await asyncio.gather(*(enrich(a) for a in raw))
+        for anime, (full, poster) in zip(raw, enriched):
+            if full is None:
+                continue
+            sid = anime.get("id")
+            titles.append(SHIKI.to_title(full, poster))
+            conn.execute(
+                "INSERT OR REPLACE INTO external_titles (imdb_id, omdb_json, poster_local, fetched_at, source_query) VALUES (?,?,?,?,?)",
+                (f"shi{sid}", json.dumps(full, ensure_ascii=False), poster, now_iso(), query[:80]),
+            )
+    conn.execute(
+        "INSERT OR REPLACE INTO search_cache (query, results_json, created_at) VALUES (?,?,?)",
+        (cache_key, json.dumps(titles, ensure_ascii=False), now_iso()),
+    )
+    _prune_shiki_cache(conn)
+    conn.commit()
+    await _redis_set(cache_key, titles)
+    return titles
+
+
 def get_external_title(conn: sqlite3.Connection, imdb_id: str) -> dict | None:
-    """Детальная внешнего тайтла: из external_titles (постер локально)."""
+    """Детальная внешнего тайтла: из external_titles (постер локально).
+    shi<id> — аниме из Shikimori (своя конвертация), tt… — OMDB/IMDb."""
     row = conn.execute(
         "SELECT omdb_json, poster_local FROM external_titles WHERE imdb_id = ?", (imdb_id,)
     ).fetchone()
@@ -1008,6 +1128,8 @@ def get_external_title(conn: sqlite3.Connection, imdb_id: str) -> dict | None:
         omdb = json.loads(row["omdb_json"])
     except json.JSONDecodeError:
         return None
+    if imdb_id.startswith("shi"):
+        return SHIKI.to_title(omdb, row["poster_local"] or "")
     return external_to_title(omdb, row["poster_local"] or "")
 
 
@@ -1030,7 +1152,8 @@ _similar_tasks: dict[str, asyncio.Task] = {}  # одна активная зад
 async def _prewarm_similar(title_id: str) -> None:
     """Фоновый подогрев похожих: поиск в OMDB по названию тайтла -> кеш.
     Локальные похожие доступны сразу; эта задача делает внешние готовыми
-    к моменту второго обращения к детальной (обычно за ~2-5 секунд)."""
+    к моменту второго обращения к детальной (обычно за ~2-5 секунд).
+    Для аниме OMDB часто пуст (русское название) — добираем Shikimori."""
     conn = open_db()
     try:
         row = conn.execute("SELECT * FROM titles WHERE id = ?", (title_id,)).fetchone()
@@ -1038,7 +1161,10 @@ async def _prewarm_similar(title_id: str) -> None:
             return
         current = title_row_to_dict(row, conn)
         if current.get("title"):
-            await search_omdb_with_cache(conn, current["title"][:60])
+            q = current["title"][:60]
+            ext = await search_omdb_with_cache(conn, q)
+            if not ext and q.strip():
+                await search_shikimori_with_cache(conn, q)
     finally:
         conn.close()
 
@@ -1355,6 +1481,12 @@ async def search(q: str = "", conn: sqlite3.Connection = Depends(get_db)):
         external = await search_omdb_with_cache(conn, q.strip()[:100])
         known = {t["id"] for t in local}
         local.extend(t for t in external if t["id"] not in known)
+        # Аниме-запросы OMDB часто не знает (нет русских названий/постеров) —
+        # добираем по Shikimori, если OMDB ничего не дал.
+        if not external:
+            shiki = await search_shikimori_with_cache(conn, q.strip()[:100])
+            known = {t["id"] for t in local}
+            local.extend(t for t in shiki if t["id"] not in known)
     return local
 
 
