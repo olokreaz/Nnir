@@ -27,7 +27,9 @@
             "styles": [
               "src/styles.css",
               "node_modules/vidstack/player/styles/base.css",
-              "node_modules/vidstack/player/styles/default/theme.css"
+              "node_modules/vidstack/player/styles/default/theme.css",
+              "node_modules/vidstack/player/styles/default/layouts/video.css",
+              "node_modules/vidstack/player/styles/default/layouts/audio.css"
             ]
           },
           "configurations": {
