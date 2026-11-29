@@ -17,7 +17,7 @@
           <!-- превью -->
           <div class="w-full sm:w-40 shrink-0 rounded-lg overflow-hidden border border-border bg-surface2 aspect-video relative">
             @if (o.preview) {
-              <img [src]="'/api/stream/' + o.id + '/preview'" class="w-full h-full object-cover" alt="Превью" />
+              <img [src]="previewUrl(o)" class="w-full h-full object-cover" alt="Превью" />
             } @else {
               <div class="w-full h-full flex items-center justify-center text-2xl bg-gradient-to-br from-surface2 to-surface">🎬</div>
             }

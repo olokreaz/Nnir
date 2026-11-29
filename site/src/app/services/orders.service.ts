@@ -103,9 +103,11 @@ export class OrdersService {
     );
   }
 
-  /** Полный URL видео-файла заказа (для <video src> или карточки плеера). */
+  /** Полный URL видео-файла заказа (для <video src> — Range стримит сам браузер).
+   *  В <video src> нельзя приложить Bearer-заголовок — токен идёт query-параметром. */
   streamUrl(id: string): string {
-    return `/api/stream/${id}`;
+    const t = this.tokens.get();
+    return t ? `/api/stream/${id}?token=${encodeURIComponent(t)}` : `/api/stream/${id}`;
   }
 
   // -------- Панель админа --------

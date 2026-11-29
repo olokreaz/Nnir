@@ -301,6 +301,22 @@ class DownloadWorker:
             self._set(oid, ERROR, error="медиа-файл не найден", progress=0.0)
             return
 
+        # Браузеры на Chromium (Chrome/Edge/Яндекс) НЕ играют mkv-контейнер —
+        # переупаковываем в mp4 (быстрый remux -c copy, без перекодирования:
+        # h264+aac из mkv ложатся в mp4 без потери качества).
+        if target.suffix.lower() == ".mkv":
+            mp4 = target.with_suffix(".mp4")
+            tmp = mp4.with_suffix(".mp4.tmp")
+            r = os.system(
+                f'ffmpeg -y -v error -i "{target}" -c copy -movflags +faststart -f mp4 "{tmp}"'
+            )
+            if r == 0 and tmp.exists() and tmp.stat().st_size > 1024 * 1024:
+                target.unlink(missing_ok=True)
+                target = tmp.rename(mp4)
+                print(f"[torrent] {oid}: mkv -> mp4 (remux) {target.stat().st_size} байт")
+            else:
+                tmp.unlink(missing_ok=True)
+
         # Видеофайлы торрента = серии/части. Для админ-панели: сколько их, имена, размер.
         vids = sorted(
             (p for p in work.rglob("*") if p.is_file() and p.suffix.lower() in

@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import snowballstemmer
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -1135,6 +1135,20 @@ def auth_required(authorization: str | None = Header(default=None),
     return row
 
 
+def stream_auth(token: str | None = Query(default=None),
+                conn: sqlite3.Connection = Depends(get_db)) -> sqlite3.Row:
+    """Авторизация для <video src> (нельзя приложить Bearer-заголовок к тегу):
+    токен передаётся query-параметром ?token=… — проверяется так же, как Bearer."""
+    if not token:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется авторизация (?token=…).")
+    row = conn.execute(
+        "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?", (token,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Недействительный или истёкший токен.")
+    return row
+
+
 def title_row_to_dict(row: sqlite3.Row, conn: sqlite3.Connection, user_id: str | None = None) -> dict:
     """Строка titles → модель Title фронта + счётчик лайков из favorites."""
     likes = conn.execute("SELECT COUNT(*) FROM favorites WHERE title_id = ?", (row["id"],)).fetchone()[0]
@@ -1618,8 +1632,10 @@ def admin_delete(order_id: str,
 
 @app.get("/api/stream/{order_id}")
 def stream_order(order_id: str, conn: sqlite3.Connection = Depends(get_db),
-                 user: sqlite3.Row = Depends(auth_required)):
+                 user: sqlite3.Row = Depends(stream_auth)):
     """Видео-файл заказа с поддержкой Range (HTML5-видео ищет по файлу).
+    Авторизация — ?token=… (в <video src> нельзя приложить Bearer-заголовок),
+    поэтому токен передаётся query-параметром. Range запрашивает сам браузер.
     Отметка просмотра — см. POST /api/watch (эпизод/позиция)."""
     info = DLMOD.order_info(conn, order_id)
     if info is None or info["user_id"] != user["id"]:
@@ -1629,14 +1645,23 @@ def stream_order(order_id: str, conn: sqlite3.Connection = Depends(get_db),
     path = Path(info["filePath"])
     if not path.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл пропал с диска")
-    return FileResponse(path, media_type="video/mp4")
+    # Content-Type по реальному расширению: mkv ≠ mp4, браузер откажется
+    # парсить Matroska как video/mp4 (висит на networkState=LOADING).
+    media = {
+        ".mp4": "video/mp4", ".m4v": "video/mp4",
+        ".mkv": "video/x-matroska", ".webm": "video/webm",
+        ".avi": "video/x-msvideo", ".mov": "video/quicktime",
+        ".ts": "video/mp2t", ".mpg": "video/mpeg", ".flv": "video/x-flv",
+    }.get(path.suffix.lower(), "video/mp4")
+    return FileResponse(path, media_type=media)
 
 
 @app.get("/api/stream/{order_id}/preview")
-def stream_preview(order_id: str, conn: sqlite3.Connection = Depends(get_db)):
+def stream_preview(order_id: str, conn: sqlite3.Connection = Depends(get_db),
+                   user: sqlite3.Row = Depends(stream_auth)):
     """Превью-кадр скачанного файла (генерируется ffmpeg при готовности)."""
     info = DLMOD.order_info(conn, order_id)
-    if info is None or info["status"] != DLMOD.READY or not info["preview"]:
+    if info is None or info["user_id"] != user["id"] or info["status"] != DLMOD.READY or not info["preview"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Нет превью")
     path = DLMOD.STREAMS_DIR / info["preview"]
     if not path.exists():

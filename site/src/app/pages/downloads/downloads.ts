@@ -1,11 +1,11 @@
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
-import { RouterLink } from '@angular/router';
-import { HttpClient } from '@angular/common/http';
+import { RouterLink, ActivatedRoute } from '@angular/router';
 import { Subscription, interval, switchMap } from 'rxjs';
 import { OrdersService, Order } from '../../services/orders.service';
 import { apiErrors } from '../../services/auth.service';
 import { WatchHistoryService } from '../../services/watch-history.service';
+import { TokenStore } from '../../services/token-store';
 
 /**
  * «Мои загрузки»: очередь заказов + встроенный плеер.
@@ -27,12 +27,21 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   protected readonly resumePos = signal(0);
 
   private readonly ordersSvc = inject(OrdersService);
-  private readonly http = inject(HttpClient);
   private readonly watch = inject(WatchHistoryService);
+  private readonly route = inject(ActivatedRoute);
+  private readonly tokens = inject(TokenStore);
   private readonly subs = new Subscription();
   private lastSaved = 0; // защита от частых записей при движении ползунка
+  private playAfterLoad: string | null = null; // автозапуск по ?play=<orderId>
 
   ngOnInit(): void {
+    // «▶ Смотреть» со страницы тайтла ведёт сюда с ?play=<id> — открыть сразу.
+    this.subs.add(
+      this.route.queryParamMap.subscribe((q) => {
+        this.playAfterLoad = q.get('play');
+        if (this.playAfterLoad && this.orders().length) this.tryAutoPlay();
+      }),
+    );
     this.refresh();
     // пока есть активные — поллим
     this.subs.add(
@@ -59,6 +68,7 @@ export class DownloadsComponent implements OnInit, OnDestroy {
           this.hasActive.set(list.some((o) => o.status === 'queued' || o.status === 'downloading'));
           this.loading.set(false);
           list.forEach((o) => this.ordersSvc.remember(o));
+          if (this.playAfterLoad) this.tryAutoPlay();
         },
         error: () => (this.loading.set(false)),
       }),
@@ -70,25 +80,26 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     this.subs.add(this.ordersSvc.cancel(o.id).subscribe(() => this.refresh()));
   }
 
-  /** Открыть заказ в плеере: грузим видео блобом (токен — через HttpClient). */
+  /** Открыть заказ в плеере: <video src> с ?token=… — браузер сам делает
+   *  Range-запросы, файл не грузится целиком в память (блоб не годится для ГБ). */
   play(o: Order): void {
     if (o.status !== 'ready') return;
     this.videoError.set('');
-    if (this.videoUrl()) URL.revokeObjectURL(this.videoUrl()!);
     this.playing.set(o);
+    this.videoUrl.set(this.ordersSvc.streamUrl(o.id));
     // Если позиция уже сохранялась — начнём с неё (продолжить просмотр).
     const saved = this.watch.snapshot().find((w) => w.titleId === o.titleId);
     this.resumePos.set(saved?.position ?? 0);
-    this.http
-      .get(this.ordersSvc.streamUrl(o.id), { responseType: 'blob', observe: 'response' })
-      .pipe(apiErrors())
-      .subscribe({
-        next: (res) => {
-          const url = URL.createObjectURL(res.body!);
-          this.videoUrl.set(url);
-        },
-        error: () => this.videoError.set('Не удалось загрузить видео (файл может быть слишком большой для блоба).'),
-      });
+  }
+
+  /** Автозапуск по ?play=<id> (переход со страницы тайтла). */
+  private tryAutoPlay(): void {
+    if (!this.playAfterLoad) return;
+    const o = this.orders().find((x) => x.id === this.playAfterLoad);
+    if (o && o.status === 'ready' && !this.playing()) {
+      this.playAfterLoad = null; // один раз
+      this.play(o);
+    }
   }
 
   /** Сохранить момент просмотра (раз в ~5с при воспроизведении). */
@@ -127,6 +138,12 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   /** Процент готовности для статуса downloading. */
   pct(o: Order): number {
     return Math.round((o.progress ?? 0) * 100);
+  }
+
+  /** URL превью-кадра (тоже ?token=… — <img> не умеет Bearer-заголовок). */
+  previewUrl(o: Order): string {
+    const t = this.tokens?.get?.() ?? null;
+    return t ? `/api/stream/${o.id}/preview?token=${encodeURIComponent(t)}` : `/api/stream/${o.id}/preview`;
   }
 
   fmtSize(o: Order): string {

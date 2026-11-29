@@ -83,7 +83,10 @@
           }
 
           <div class="mt-8 flex flex-wrap gap-3">
-            <a routerLink="/" (click)="startWatching()" class="px-6 py-3 rounded-full font-semibold bg-neon-rose text-white shadow-lg shadow-neon-rose/40 hover:opacity-90 transition">▶ Смотреть</a>
+            @if (myOrder()?.status === 'ready') {
+              <a routerLink="/downloads" [queryParams]="{play: myOrder()!.id}"
+                 class="px-6 py-3 rounded-full font-semibold bg-neon-rose text-white shadow-lg shadow-neon-rose/40 hover:opacity-90 transition">▶ Смотреть</a>
+            }
             <button (click)="toggleLike()"
                     class="px-6 py-3 rounded-full font-semibold border transition
                            {{ liked() ? 'bg-neon-rose/15 border-neon-rose/60 text-neon-rose' : 'bg-surface border-border hover:border-neon-violet/60' }}">
