@@ -44,9 +44,14 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   // переключатель виден всегда, список подгружается при клике.
   protected readonly torrents = signal<TorrentResult[] | null>(null);
   protected readonly torrentsLoading = signal(false);
-  // Заказ «Где скачать → Заказать»: id созданного заказа / флаг процесса.
+  /** Заказ «Где скачать → Заказать»: id созданного заказа / флаг процесса. */
   protected readonly ordering = signal(false);
   protected readonly myOrder = signal<Order | null>(null);
+  // «Заглянуть в торрент»: какие файлы он тянет (раскрытие по magnet).
+  // Кеш в Map: magnet -> {files, error} — сворачивание/разворачивание не грузит заново.
+  protected readonly peekOpen = signal('');                       // magnet, чей список открыт
+  protected readonly peekLoading = signal(false);
+  protected readonly peekStore = new Map<string, { files: { path: string; size: number }[] | null; error: string }>();
 
   private id = '';
   private readonly subs = new Subscription();
@@ -255,6 +260,50 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
         },
       }),
     );
+  }
+
+  /** Файлы (keш) для magnet — берутся из Map (сворачивание/разворачивание без сети). */
+  protected peekOf(magnet: string): { files: { path: string; size: number }[] | null; error: string } {
+    return this.peekStore.get(magnet) ?? { files: null, error: '' };
+  }
+
+  /** «Заглянуть в торрент»: файлы внутри (POST /api/torrents/peek).
+   * Кешируем по magnet (доп. кеш на сервере 24ч) — Swing back без сети. */
+  peekTorrent(r: TorrentResult): void {
+    const magnet = r.magnet || '';
+    if (!magnet) return;
+    if (this.peekOpen() === magnet && !this.peekLoading()) {   // повторный клик по открытому → сворачиваем
+      this.peekOpen.set('');
+      return;
+    }
+    this.peekOpen.set(magnet);
+    const cached = this.peekStore.get(magnet);
+    if (cached && cached.files !== null) return;               // уже грузили — просто раскрыли
+    if (this.peekLoading()) return;
+    this.peekLoading.set(true);
+    this.subs.add(
+      this.http.post<{ files: { path: string; size: number }[] }>(
+        '/api/torrents/peek', { magnet },
+      ).subscribe({
+        next: (d) => {
+          this.peekStore.set(magnet, { files: d.files ?? [], error: '' });
+          this.peekLoading.set(false);
+        },
+        error: (e) => {
+          this.peekStore.set(magnet, { files: [], error: e?.error?.detail ?? 'Не удалось получить содержимое торрента.' });
+          this.peekLoading.set(false);
+        },
+      }),
+    );
+  }
+
+  /** Байты → читаемый размер (для файлов торрента). */
+  fmtBytes(b: number): string {
+    if (!b) return '';
+    const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+    let i = 0, v = b;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return `${(i === 0 ? v : v.toFixed(1))} ${units[i]}`;
   }
 
   /** Человекочитаемый размер из байтов. */

@@ -255,6 +255,11 @@
               <span class="hidden sm:inline text-mute">⬆ {{ r.peers }}</span>
             </span>
             <span class="flex items-center gap-2 shrink-0">
+              <button (click)="peekTorrent(r)"
+                      class="px-3 py-1.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/40 text-[11px] font-bold hover:bg-sky-500/10 transition cursor-pointer"
+                      title="Посмотреть файлы внутри торрента (без скачивания)">
+                {{ peekOpen() === r.magnet ? (peekLoading() ? 'Загружаем…' : 'Скрыть') : '🗎 Файлы' }}
+              </button>
               <a [href]="r.magnet"
                  class="px-3 py-1.5 rounded-full bg-surface2 text-mute border border-border text-[11px] font-bold hover:text-white transition"
                  title="Открыть в торрент-клиенте">magnet</a>
@@ -263,6 +268,29 @@
                 {{ isGuest() ? 'Заказать (нужен вход)' : 'Заказать' }}
               </button>
             </span>
+            @if (peekOpen() === r.magnet) {
+              @let pk = peekOf(r.magnet);
+              <div class="w-full pt-2 border-t border-border/50">
+                @if (peekLoading() && pk.files === null) {
+                  <p class="text-xs text-mute">Получаем список файлов из метаданных торрента… (это не скачивание)</p>
+                } @else if (pk.error) {
+                  <p class="text-xs text-rose-400">{{ pk.error }}</p>
+                } @else if (pk.files && pk.files.length > 0) {
+                  <p class="text-[11px] text-mute mb-1.5">Внутри {{ pk.files.length }} {{ pk.files.length === 1 ? 'файл' :
+                      (pk.files.length < 5 ? 'файла' : 'файлов') }}:</p>
+                  <ul class="max-h-44 overflow-y-auto space-y-1 pr-1">
+                    @for (f of pk.files; track f.path) {
+                      <li class="flex items-center gap-2 text-[12px]">
+                        <span class="min-w-0 flex-1 text-mute truncate hover:text-white transition" [title]="f.path">{{ f.path }}</span>
+                        <span class="shrink-0 text-mute">{{ fmtBytes(f.size) }}</span>
+                      </li>
+                    }
+                  </ul>
+                } @else {
+                  <p class="text-xs text-mute">В торренте нет доступных файлов.</p>
+                }
+              </div>
+            }
           </div>
         }
         <p class="text-[11px] text-mute pt-1">«Заказать» — выбранная раздача уйдёт на скачивание после одобрения админом (кнопка magnet открывает её в торрент-клиенте напрямую).</p>

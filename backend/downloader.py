@@ -64,6 +64,13 @@ CREATE TABLE IF NOT EXISTS downloads (
     torrent_size INTEGER NOT NULL DEFAULT 0,        -- заявленный размер раздачи
     files_json   TEXT NOT NULL DEFAULT '[]'         -- видеофайлы торрента (серии)
 );
+
+-- Кеш «заглянуть в торрент»: magnet -> список файлов (deadline 24ч).
+CREATE TABLE IF NOT EXISTS torrent_peek_cache (
+    magnet      TEXT PRIMARY KEY,
+    peek_json   TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
 """
 
 
@@ -372,6 +379,141 @@ class DownloadWorker:
             f'"{out}" >/dev/null 2>&1'
         )
         return out if out.exists() else media, size
+
+
+# --------------------------------------------------------------------------- #
+#  «Заглянуть в торрент»: список файлов ДО скачивания
+# --------------------------------------------------------------------------- #
+# Пользователь хочет увидеть содержимое торрента, прежде чем качать «на веру».
+# aria2 умеет скачивать ТОЛЬКО метаданные магнита (bt-metadata-only) — это
+# десятки-сотни КБ, а не гигабайты данных. aria2 сохраняет настоящий .torrent
+# (bt-save-metadata) → парсим его запросто (минимальный bencode-декодер) и
+# возвращаем список файлов с размерами. Ничего не качаем, сразу убираем gid.
+
+def bdecode(data: bytes, i: int = 0):
+    """Минимальный декодер bencode (только для разбора .torrent)."""
+    c = data[i:i + 1]
+    if c == b"i":
+        j = data.index(b"e", i)
+        return int(data[i + 1:j]), j + 1
+    if c == b"l":
+        out, i = [], i + 1
+        while data[i:i + 1] != b"e":
+            v, i = bdecode(data, i)
+            out.append(v)
+        return out, i + 1
+    if c == b"d":
+        out, i = {}, i + 1
+        while data[i:i + 1] != b"e":
+            k, i = bdecode(data, i)
+            v, i = bdecode(data, i)
+            out[k.decode("utf-8", "ignore")] = v
+        return out, i + 1
+    if c.isdigit():
+        j = data.index(b":", i)
+        n = int(data[i:j])
+        return data[j + 1:j + 1 + n], j + 1 + n
+    raise ValueError(f"bad bencode at {i}")
+
+
+def _decode_name(v) -> str:
+    return v.decode("utf-8", "ignore") if isinstance(v, bytes) else str(v)
+
+
+def _parse_torrent_files(bin_data: bytes) -> tuple[str, list[dict], int]:
+    """Разобрать .torrent → (имя раздачи, файлы[{path,size}], суммарный размер)."""
+    try:
+        parsed, _ = bdecode(bin_data)
+    except Exception:
+        raise ValueError("не удалось прочитать .torrent")
+    info = parsed.get("info") or {}
+    main = _decode_name(info.get("name", ""))
+    files: list[dict] = []
+    if isinstance(info.get("files"), list):  # многофайловый торрент
+        for f in info["files"]:
+            parts = [_decode_name(p) for p in (f.get("path") or [])]
+            path = "/".join(p for p in parts if p)
+            files.append({"path": path or main, "size": int(f.get("length") or 0)})
+    else:  # одиночный файл
+        files.append({"path": _decode_name(info.get("name", "")), "size": int(info.get("length") or 0)})
+    total = sum(f["size"] for f in files)
+    return main, files, total
+
+
+def _add_public_trackers(opts: dict) -> dict:
+    """Живые публичные трекеры: у rutor-магнитов локальные/мёртвые трекеры,
+    без подмешивания метаданные могут не прийти (сиды на них не решэрят)."""
+    opts = dict(opts)
+    opts["bt-tracker"] = ",".join([
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.stealth.si:80/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://tracker.openbittorrent.com:6969/announce",
+        "udp://open.dstud.io:6969/announce",
+        "udp://tracker.dler.org:6969/announce",
+    ])
+    return opts
+
+
+def peek_torrent_files(magnet: str, timeout: int = 40) -> dict:
+    """Список файлов магнита БЕЗ скачивания данных.
+    aria2: addUri с bt-metadata-only → ждём complete (метаданные) → берём
+    сохранённый .torrent → парсим файлы → удаляем временное.
+    Возвращает {name, files:[{path,size}], totalBytes} или бросает ValueError."""
+    if not magnet or "magnet:?" not in magnet.lower():
+        raise ValueError("Некорректная magnet-ссылка")
+    work = STREAMS_DIR / "_peek"
+    work.mkdir(parents=True, exist_ok=True)
+    gid = ""
+    try:
+        opts = _add_public_trackers({
+            "dir": str(work),
+            "bt-metadata-only": "true",   # качаем только метаданные (.torrent)
+            "bt-save-metadata": "true",   # сохраняем его на диск для парсинга
+            "seed-time": "0",
+            "file-allocation": "none",
+            "max-connection-per-server": "16",
+            "split": "16",
+        })
+        # НЕ rpc_add_magnet: он строит собственный opts без bt-metadata-only,
+        # и aria2 начал бы качать ДАННЫЕ торрента целиком. Здесь — только метаданные.
+        _res = _rpc("aria2.addUri", [[magnet], opts])
+        gid = str(_res) if _res else ""
+        deadline = time.monotonic() + timeout
+        filename = ""
+        while time.monotonic() < deadline:
+            try:
+                st = rpc_tell_status(gid)
+            except Exception:
+                st = {}
+            if st.get("status") in ("complete", "removed"):
+                # ищем свежесохранённый .torrent
+                torrents = sorted(work.glob("*.torrent"), key=lambda p: p.stat().st_mtime, reverse=True)
+                if torrents:
+                    filename = str(torrents[0])
+                    break
+            if st.get("status") == "error":
+                break
+            time.sleep(1)
+        if not filename:
+            raise ValueError("Метаданные торрента не получены (нет сидов/трекеров) — попробуйте другую раздачу.")
+        name, files, total = _parse_torrent_files(Path(filename).read_bytes())
+        return {"name": name, "files": files, "totalBytes": total}
+    finally:
+        try:
+            rpc_remove(gid)
+        except Exception:
+            pass
+        # чистим временные метаданные/папки (разные побывали раздачи) —
+        # peek обязан оставлять диск нетронутым, ничего не качаем.
+        for p in work.iterdir():
+            try:
+                if p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    p.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 # --------------------------------------------------------------------------- #

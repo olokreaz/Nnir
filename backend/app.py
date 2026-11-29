@@ -1709,6 +1709,43 @@ async def torrents(
     return items
 
 
+class TorrentPeekIn(BaseModel):
+    magnet: str = Field(min_length=8)
+
+
+# Просмотр содержимого торрента ДО скачивания — дорогой (aria2 качает метаданные,
+# ~2-10с): кешируем по magnet на сутки, повторные запросы мгновенные.
+TORRENT_PEEK_TTL_S = 24 * 3600
+
+
+@app.post("/api/torrents/peek")
+async def torrent_peek(body: TorrentPeekIn, conn: sqlite3.Connection = Depends(get_db)):
+    """Файлы внутри магнита БЕЗ скачивания данных (только метаданные).
+    Кеш torrent_peek_cache (magnet -> json) на 24ч — не дёргаем aria2 лишний раз.
+    Для неавторизованного тоже ок: список файлов не секрет, а смотреть полезно."""
+    magnet = body.magnet.strip()
+    row = conn.execute(
+        "SELECT peek_json, created_at FROM torrent_peek_cache WHERE magnet = ?", (magnet,)
+    ).fetchone()
+    if row:
+        try:
+            created = datetime.fromisoformat(row["created_at"])
+            if (datetime.now(timezone.utc) - created).total_seconds() < TORRENT_PEEK_TTL_S:
+                return {"cached": True, **json.loads(row["peek_json"])}
+        except (ValueError, json.JSONDecodeError):
+            pass
+    try:
+        peek = await asyncio.to_thread(DLMOD.peek_torrent_files, magnet)
+    except ValueError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+    conn.execute(
+        "INSERT OR REPLACE INTO torrent_peek_cache (magnet, peek_json, created_at) VALUES (?,?,?)",
+        (magnet, json.dumps(peek, ensure_ascii=False), now_iso()),
+    )
+    conn.commit()
+    return {"cached": False, **peek}
+
+
 # ----------------------- Очередь заказов + стриминг ------------------------ #
 # «Заказать» (авторизованный): берём лучшую magnet из трекерного поиска,
 # ставим в очередь, воркер качает через aria2 → 'ready' → плеер по Range.
