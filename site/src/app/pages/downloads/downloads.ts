@@ -1,7 +1,7 @@
 import { Component, CUSTOM_ELEMENTS_SCHEMA, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { RouterLink, ActivatedRoute } from '@angular/router';
-import { Subscription, interval, switchMap } from 'rxjs';
+import { Subscription, interval, fromEvent, switchMap } from 'rxjs';
 import { OrdersService, Order } from '../../services/orders.service';
 import { ActivityService, ActivityEvent } from '../../services/activity.service';
 import { apiErrors } from '../../services/auth.service';
@@ -45,6 +45,12 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   private resumeVideoUrl = ''; // отложенный src, когда показываем оверлей продолжения
 
   ngOnInit(): void {
+    // Esc закрывает плеер (как в кинотеатре).
+    this.subs.add(
+      fromEvent<KeyboardEvent>(document, 'keydown').subscribe((e) => {
+        if (e.key === 'Escape' && this.playing()) this.closePlayer();
+      }),
+    );
     // «▶ Смотреть» со страницы тайтла ведёт сюда с ?play=<id>&ep=<N> — открыть сразу.
     this.subs.add(
       this.route.queryParamMap.subscribe((q) => {
