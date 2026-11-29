@@ -106,10 +106,11 @@ export class OrdersService {
   }
 
   /** Полный URL видео-файла заказа (для <video src> — Range стримит сам браузер).
-   *  В <video src> нельзя приложить Bearer-заголовок — токен идёт query-параметром. */
+   *  В <video src> нельзя приложить Bearer-заголовок — токен идёт query-параметром.
+   *  Суффикс .mp4 нужен плееру VidStack: он определяет тип медиа по расширению URL. */
   streamUrl(id: string): string {
     const t = this.tokens.get();
-    return t ? `/api/stream/${id}?token=${encodeURIComponent(t)}` : `/api/stream/${id}`;
+    return t ? `/api/stream/${id}.mp4?token=${encodeURIComponent(t)}` : `/api/stream/${id}.mp4`;
   }
 
   // -------- Панель админа --------

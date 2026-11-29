@@ -10,6 +10,7 @@ import { WatchHistoryService } from '../../services/watch-history.service';
 import { AuthService } from '../../services/auth.service';
 import { OrdersService, Order } from '../../services/orders.service';
 import { TokenStore } from '../../services/token-store';
+import { ActivityService } from '../../services/activity.service';
 import { TitleCardComponent } from '../../components/title-card/title-card';
 import { Comment } from '../../models/comment';
 import { CATEGORY_LABELS, Title, TorrentResult } from '../../models/title';
@@ -70,6 +71,7 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   private http = inject(HttpClient);
   private ordersSvc = inject(OrdersService);
   private tokens = inject(TokenStore);
+  private activity = inject(ActivityService);
 
   ngOnInit(): void {
     this.subs.add(
@@ -315,6 +317,11 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   /** Файлы (keш) для magnet — берутся из Map (сворачивание/разворачивание без сети). */
   protected peekOf(magnet: string): { files: { path: string; size: number }[] | null; error: string } {
     return this.peekStore.get(magnet) ?? { files: null, error: '' };
+  }
+
+  /** magnet-клик → событие в ленту «Недавние» (без блокировки перехода). */
+  trackMagnet(r: TorrentResult): void {
+    this.activity.log('magnet', this.id, (r.title || '').slice(0, 80)).subscribe();
   }
 
   /** «Заглянуть в торрент»: файлы внутри (POST /api/torrents/peek).

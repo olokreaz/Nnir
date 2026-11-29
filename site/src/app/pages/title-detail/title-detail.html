@@ -302,7 +302,7 @@
                       title="Посмотреть файлы внутри торрента (без скачивания)">
                 {{ peekOpen() === r.magnet ? (peekLoading() ? 'Загружаем…' : 'Скрыть') : '🗎 Файлы' }}
               </button>
-              <a [href]="r.magnet"
+              <a [href]="r.magnet" (click)="trackMagnet(r)"
                  class="px-3 py-1.5 rounded-full bg-surface2 text-mute border border-border text-[11px] font-bold hover:text-white transition"
                  title="Открыть в торрент-клиенте">magnet</a>
               <button (click)="orderThis(r)" [disabled]="ordering() || !!myOrder() || isGuest()"

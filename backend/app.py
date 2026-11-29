@@ -165,6 +165,18 @@ CREATE TABLE IF NOT EXISTS watch_progress (
     PRIMARY KEY (user_id, title_id)
 );
 
+-- Лента «Недавние»: события пользователя (magnet-клики, просмотры/заказы/лайки
+-- живут в своих таблицах, но сюда пишутся для единого хронологического ряда).
+CREATE TABLE IF NOT EXISTS activity (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    type      TEXT NOT NULL,          -- watch | order | favorite | magnet
+    title_id  TEXT NOT NULL,
+    detail    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_activity_user ON activity(user_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS omdb_cache (
     title_id    TEXT PRIMARY KEY REFERENCES titles(id) ON DELETE CASCADE,
     omdb_json   TEXT NOT NULL,
@@ -1978,6 +1990,7 @@ async def order_torrent(body: OrderIn,
         alternatives=alternatives,
         force_pending=force_pending,
     )
+    _log_activity(conn, user["id"], "order", title_id, (best.get("title") or "")[:80])
     # ответ включает флаг awaiting, чтобы фронт показал «ждёт одобрения админа».
     return {"order": DLMOD.order_info(conn, order["id"]), "started": not awaiting, "awaiting": awaiting}
 
@@ -2088,7 +2101,12 @@ def stream_order(order_id: str, episode: int | None = Query(default=None, ge=0),
     поэтому токен передаётся query-параметром. Range запрашивает сам браузер.
     Для сериала: ?episode=N выбирает конкретную серию из files_json; 0 или
     отсутствует — первая серия (фронт шлёт episode=0 как «первая»).
-    Отметка просмотра — см. POST /api/watch (эпизод/позиция)."""
+    Отметка просмотра — см. POST /api/watch (эпизод/позиция).
+    Суффикс /{id}.mp4 принимается и срезается: плееру (VidStack) нужно
+    расширение в URL, чтобы определить тип медиа."""
+    # /api/stream/<id>.mp4 → order_id=<id> (плееру нужен суффикс для определения типа)
+    if order_id.lower().endswith((".mp4", ".mkv", ".webm", ".m4v")):
+        order_id = order_id.rsplit(".", 1)[0]
     info = DLMOD.order_info(conn, order_id)
     if info is None or info["user_id"] != user["id"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
@@ -2252,9 +2270,12 @@ def favorites(user: sqlite3.Row = Depends(auth_required), conn: sqlite3.Connecti
 
 @app.post("/api/titles/{title_id}/like")
 def like(title_id: str, user: sqlite3.Row = Depends(auth_required), conn: sqlite3.Connection = Depends(get_db)):
+    # Лайк можно ставить и внешним тайтлам (shi…/tt… из OMDB/Shikimori-поиска).
     exists = conn.execute("SELECT 1 FROM titles WHERE id = ?", (title_id,)).fetchone()
     if exists is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
+        ext = get_external_title(conn, title_id)
+        if ext is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
     had = conn.execute(
         "SELECT 1 FROM favorites WHERE user_id = ? AND title_id = ?", (user["id"], title_id)
     ).fetchone()
@@ -2266,6 +2287,8 @@ def like(title_id: str, user: sqlite3.Row = Depends(auth_required), conn: sqlite
                      (user["id"], title_id, now_iso()))
         liked = True
     conn.commit()
+    if liked:
+        _log_activity(conn, user["id"], "favorite", title_id)
     likes = conn.execute("SELECT COUNT(*) FROM favorites WHERE title_id = ?", (title_id,)).fetchone()[0]
     return {"liked": liked, "likes": likes}
 
@@ -2310,6 +2333,54 @@ def add_comment(body: CommentIn, title_id: str = "", user: sqlite3.Row = Depends
 
 # ------------------------------ История просмотра --------------------------- #
 
+def _log_activity(conn: sqlite3.Connection, user_id: str, kind: str, title_id: str, detail: str = ""):
+    """Запись в ленту «Недавние» (watch/order/favorite/magnet). Не критичная —
+    сбой не должен ронять основной запрос (когда воркер держит write-lock)."""
+    try:
+        conn.execute(
+            "INSERT INTO activity (user_id, type, title_id, detail, created_at) VALUES (?,?,?,?,?)",
+            (user_id, kind, title_id, detail, now_iso()),
+        )
+        conn.commit()
+    except sqlite3.OperationalError:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
+class ActivityIn(BaseModel):
+    type: str = Field(pattern="^(watch|order|favorite|magnet)$")
+    titleId: str
+    detail: str = ""
+
+
+@app.post("/api/activity")
+def log_activity(body: ActivityIn, user: sqlite3.Row = Depends(auth_required),
+                 conn: sqlite3.Connection = Depends(get_db)):
+    """Событие для ленты «Недавние»: magnet-клик и пр. (просмотры/заказы/лайки
+    логируются самими эндпоинтами)."""
+    _log_activity(conn, user["id"], body.type, body.titleId, body.detail[:120])
+    return {"ok": True}
+
+
+@app.get("/api/activity")
+def activity(user: sqlite3.Row = Depends(auth_required),
+             conn: sqlite3.Connection = Depends(get_db)):
+    """Лента «Недавние»: последние взаимодействия пользователя — просмотры,
+    заказы, избранное, magnet-клики. Единый хронологический ряд, самые свежие
+    первыми (по времени события)."""
+    rows = conn.execute(
+        """SELECT type, title_id, detail, created_at FROM activity
+           WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 50""",
+        (user["id"],),
+    ).fetchall()
+    return [{
+        "type": r["type"], "titleId": r["title_id"], "detail": r["detail"],
+        "createdAt": r["created_at"],
+    } for r in rows]
+
+
 @app.get("/api/watch")
 def watch(user: sqlite3.Row = Depends(auth_required), conn: sqlite3.Connection = Depends(get_db)):
     rows = conn.execute(
@@ -2327,7 +2398,9 @@ def set_watch(body: WatchIn, user: sqlite3.Row = Depends(auth_required),
               conn: sqlite3.Connection = Depends(get_db)):
     t = conn.execute("SELECT 1 FROM titles WHERE id = ?", (body.titleId,)).fetchone()
     if t is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
+        ext = get_external_title(conn, body.titleId)
+        if ext is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
     iso = now_iso()
     conn.execute(
         """INSERT INTO watch_progress (user_id, title_id, progress, episode, position, duration, updated_at)
@@ -2338,6 +2411,7 @@ def set_watch(body: WatchIn, user: sqlite3.Row = Depends(auth_required),
          body.progress, body.episode, body.position, body.duration, iso),
     )
     conn.commit()
+    _log_activity(conn, user["id"], "watch", body.titleId)
     return {"ok": True}
 
 

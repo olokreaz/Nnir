@@ -1,24 +1,27 @@
-import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { Component, CUSTOM_ELEMENTS_SCHEMA, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { RouterLink, ActivatedRoute } from '@angular/router';
 import { Subscription, interval, switchMap } from 'rxjs';
 import { OrdersService, Order } from '../../services/orders.service';
+import { ActivityService, ActivityEvent } from '../../services/activity.service';
 import { apiErrors } from '../../services/auth.service';
 import { WatchHistoryService } from '../../services/watch-history.service';
 import { TokenStore } from '../../services/token-store';
 
 /**
- * «Мои загрузки»: очередь заказов + встроенный плеер.
- * Опрос /api/orders каждые 3 с, пока есть активные (queued/downloading) заказы —
- * прогресс движется, затем статусы застывают. По готовности файл уходит в <video>.
+ * «Недавние»: лента последних взаимодействий (посмотрел, заказал, в избранное,
+ * скачал magnet) + статусы загрузок. Опрос заказов каждые 3 с, пока есть
+ * активные (queued/downloading). Готовые открываются в плеере (VidStack).
  */
 @Component({
   selector: 'app-downloads',
   imports: [DatePipe, RouterLink],
   templateUrl: './downloads.html',
+  schemas: [CUSTOM_ELEMENTS_SCHEMA], // <media-player> и пр. из VidStack
 })
 export class DownloadsComponent implements OnInit, OnDestroy {
   protected readonly orders = signal<Order[]>([]);
+  protected readonly events = signal<ActivityEvent[]>([]);
   protected readonly loading = signal(true);
   protected readonly playing = signal<Order | null>(null); // открытый в плеере заказ
   protected readonly videoUrl = signal<string | null>(null); // ObjectURL (блоб с токеном)
@@ -31,6 +34,7 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   protected readonly curEp = signal<number>(0);
 
   private readonly ordersSvc = inject(OrdersService);
+  private readonly activitySvc = inject(ActivityService);
   private readonly watch = inject(WatchHistoryService);
   private readonly route = inject(ActivatedRoute);
   private readonly tokens = inject(TokenStore);
@@ -52,6 +56,9 @@ export class DownloadsComponent implements OnInit, OnDestroy {
         if (this.playAfterLoad && this.orders().length) this.tryAutoPlay();
       }),
     );
+    // Лента «Недавние»: события с сервера + реактивное обновление.
+    this.activitySvc.load();
+    this.subs.add(this.activitySvc.events.subscribe((ev) => this.events.set(ev)));
     this.refresh();
     // пока есть активные — поллим
     this.subs.add(
@@ -137,7 +144,15 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     this.resumePos.set(pos ?? 0);
   }
 
-  /** Переключить серию в плеере (селектор). */
+  /** Текущее время из VidStack (событие time-update: detail = секунды). */
+  private vidTime(e: Event): number {
+    const d = (e as CustomEvent).detail;
+    if (typeof d === 'number') return d;
+    const p = (e.target as HTMLElement | null) as { currentTime?: number } | null;
+    return p?.currentTime ?? 0;
+  }
+
+  /** Переключить серию в плеере (клик по кнопке в grid-списке серий). */
   onEpisodeChange(e: Event): void {
     const target = e.target as HTMLSelectElement | null;
     const ep = target ? Number(target.value) : 0;
@@ -147,9 +162,9 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   selectEpisode(ep: number): void {
     if (!this.playing()) return;
     // Сохраняем позицию текущей серии перед уходом на другую.
-    const v = document.querySelector('video');
-    if (v && this.playing()) {
-      this.watch.savePosition(this.playing()!.titleId, this.curEp(), Math.floor(v.currentTime), Math.floor(v.duration || 0));
+    const p = document.querySelector('media-player') as ({ currentTime?: number; duration?: number } | null);
+    if (p && this.playing()) {
+      this.watch.savePosition(this.playing()!.titleId, this.curEp(), Math.floor(p.currentTime ?? 0), Math.floor(p.duration ?? 0));
     }
     this.curEp.set(ep);
     this.resumePos.set(0);
@@ -157,7 +172,14 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     this.videoUrl.set(this.streamFor(this.playing()!, ep));
   }
 
-  /** Серии из files (для селектора), или [] — у фильма одна. */
+  /** Метка текущей серии (для заголовка grid-списка в плеере). */
+  curEpLabel(): string {
+    if (this.curEp() === 0) return 'первая';
+    const f = (this.playing()?.files ?? []).find((x) => x.episode === this.curEp());
+    return f?.label ?? `E${String(this.curEp()).padStart(2, '0')}`;
+  }
+
+  /** Серии из files (для grid), или [] — у фильма одна. */
   episodes(o: Order | null): { label: string; episode: number }[] {
     if (!o || !o.files || o.files.length <= 1) return [];
     return o.files.map((f) => ({ label: f.label || `E${f.episode}`, episode: f.episode || 0 }));
@@ -183,28 +205,32 @@ export class DownloadsComponent implements OnInit, OnDestroy {
 
   /** Сохранить момент просмотра (раз в ~5с при воспроизведении). */
   onTime(e: Event): void {
-    const v = e.target as HTMLVideoElement;
-    if (!v || !this.playing()) return;
+    if (!this.playing()) return;
     const now = Date.now();
     if (now - this.lastSaved < 5000) return;
     this.lastSaved = now;
     const o = this.playing()!;
-    this.watch.savePosition(o.titleId, this.curEp(), Math.floor(v.currentTime), Math.floor(v.duration || 0));
+    const t = this.vidTime(e);
+    const d = (document.querySelector('media-player') as { duration?: number } | null)?.duration ?? 0;
+    this.watch.savePosition(o.titleId, this.curEp(), Math.floor(t), Math.floor(d));
   }
 
   /** Серых-спасение при закрытии: фиксируем финальную позицию. */
   onPause(e: Event): void {
-    const v = e.target as HTMLVideoElement;
-    if (!v || !this.playing()) return;
+    if (!this.playing()) return;
     const o = this.playing()!;
-    this.watch.savePosition(o.titleId, this.curEp(), Math.floor(v.currentTime), Math.floor(v.duration || 0));
+    const t = this.vidTime(e);
+    const d = (document.querySelector('media-player') as { duration?: number } | null)?.duration ?? 0;
+    this.watch.savePosition(o.titleId, this.curEp(), Math.floor(t), Math.floor(d));
   }
 
   /** Применить сохранённую позицию, если выбрали «Продолжить». */
   onMeta(e: Event): void {
-    const v = e.target as HTMLVideoElement;
-    if (v && this.resumePos() > 2 && v.duration) {
-      v.currentTime = Math.min(this.resumePos(), v.duration - 1);
+    const d = (e as CustomEvent).detail;
+    const duration = typeof d === 'number' ? d : (d as { duration?: number } | null)?.duration ?? 0;
+    const p = document.querySelector('media-player') as { currentTime?: number } | null;
+    if (p && this.resumePos() > 2 && duration) {
+      p.currentTime = Math.min(this.resumePos(), duration - 1);
     }
   }
 
@@ -248,5 +274,33 @@ export class DownloadsComponent implements OnInit, OnDestroy {
       case 'rejected': return 'Отклонено';
       default: return o.status;
     }
+  }
+
+  /** Заказ по событию ленты — для кнопок «Смотреть»/статуса. */
+  orderOf(ev: ActivityEvent): Order | undefined {
+    return this.orders().find((o) => o.titleId === ev.titleId && o.status === 'ready');
+  }
+
+  /** Иконка и подпись события ленты. */
+  eventMeta(ev: ActivityEvent): { icon: string; label: string } {
+    switch (ev.type) {
+      case 'watch': return { icon: '▶', label: 'Смотрел' };
+      case 'order': return { icon: '⬇️', label: 'Заказал' };
+      case 'favorite': return { icon: '❤️', label: 'В избранное' };
+      case 'magnet': return { icon: '🧲', label: 'Скачал magnet' };
+      default: return { icon: '•', label: ev.type };
+    }
+  }
+
+  /** Читаемая дата события. */
+  fmtEventTime(iso: string): string {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    const diff = Date.now() - d.getTime();
+    if (diff < 60_000) return 'только что';
+    if (diff < 3600_000) return `${Math.floor(diff / 60_000)} мин назад`;
+    if (diff < 86400_000) return `${Math.floor(diff / 3600_000)} ч назад`;
+    return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
   }
 }
