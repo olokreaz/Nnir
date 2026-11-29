@@ -460,7 +460,7 @@ def delete_order(db, order_id: str, user_id: str) -> tuple[bool, str]:
     ).fetchone()
     if not row:
         return False, "Заказ не найден."
-    if row["status"] not in (PENDING, "rejected"):
+    if row["status"] not in (PENDING, "rejected", "error"):
         return False, "Заказ уже одобрен админом — удалить может только админ."
     db.execute("DELETE FROM downloads WHERE id = ?", (order_id,))
     db.commit()
