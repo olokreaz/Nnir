@@ -235,8 +235,28 @@ def init_db() -> None:
         "torrent_size": "INTEGER NOT NULL DEFAULT 0",
         "files_json": "TEXT NOT NULL DEFAULT '[]'",
     })
+    # Внешние тайтлы (shi…/tt…) могут лайкаться и должны жить в избранном.
+    # Старый FK на titles запрещал их сохранение, несмотря на get_external_title.
+    _migrate_favorites_external_titles(conn)
     conn.commit()
     conn.close()
+
+
+def _migrate_favorites_external_titles(conn: sqlite3.Connection) -> None:
+    """Разрешить избранному ссылки на локальные и внешние (OMDB/Shikimori) тайтлы."""
+    fks = conn.execute("PRAGMA foreign_key_list(favorites)").fetchall()
+    if not any(r["table"] == "titles" for r in fks):
+        return
+    conn.execute("""CREATE TABLE favorites_new (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, title_id)
+    )""")
+    conn.execute("INSERT OR IGNORE INTO favorites_new (user_id, title_id, created_at) "
+                 "SELECT user_id, title_id, created_at FROM favorites")
+    conn.execute("DROP TABLE favorites")
+    conn.execute("ALTER TABLE favorites_new RENAME TO favorites")
 
 
 def _migrate_add_columns(conn: sqlite3.Connection, table: str, cols: dict[str, str]) -> None:

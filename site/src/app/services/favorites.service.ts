@@ -2,7 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
 import { BehaviorSubject, Observable, catchError, map, of } from 'rxjs';
-import { apiErrors } from './auth.service';
+import { apiErrors, AuthService } from './auth.service';
 import { TokenStore } from './token-store';
 
 /**
@@ -18,27 +18,41 @@ export class FavoritesService {
   private readonly http = inject(HttpClient);
   private readonly tokens = inject(TokenStore);
   private readonly router = inject(Router);
+  private readonly auth = inject(AuthService);
 
   private readonly ids$ = new BehaviorSubject<string[]>([]);
+  private loadedForToken: string | null = null;
+  private loadingForToken: string | null = null;
 
   /** Набор залайканных id текущего пользователя. */
   readonly ids = this.ids$.asObservable();
 
   constructor() {
+    this.auth.user.subscribe(() => this.load());
     this.load();
   }
 
-  /** Загрузить лайки (guest — пусто). */
+  /** Загрузить лайки при старте и после входа/выхода. */
   private load(): void {
-    if (!this.tokens.get()) {
+    const token = this.tokens.get();
+    if (!token) {
+      this.loadedForToken = null;
+      this.loadingForToken = null;
       this.ids$.next([]);
       return;
     }
+    if (this.loadedForToken === token || this.loadingForToken === token) return;
+    this.loadingForToken = token;
     this.http.get<{ ids: string[] }>('/api/favorites').pipe(apiErrors()).subscribe({
-      next: ({ ids }) => this.ids$.next(ids),
+      next: ({ ids }) => {
+        if (this.tokens.get() !== token) return;
+        this.loadingForToken = null;
+        this.loadedForToken = token;
+        this.ids$.next(Array.isArray(ids) ? ids : []);
+      },
       error: () => {
-        // Напр., если токен протух — молча сбрасываем.
-        this.ids$.next([]);
+        if (this.loadingForToken === token) this.loadingForToken = null;
+        if (this.tokens.get() === token) this.ids$.next([]);
       },
     });
   }
@@ -64,12 +78,21 @@ export class FavoritesService {
       .pipe(
         apiErrors(),
         map((res) => {
-          // Согласуем локальное состояние с ответом сервера.
-          this.ids$.next(res.liked ? [...this.ids$.getValue(), id] : this.ids$.getValue().filter((x) => x !== id));
+          // Согласуем локальное состояние с ответом сервера без дублей.
+          const next = new Set(this.ids$.getValue());
+          if (res.liked) next.add(id);
+          else next.delete(id);
+          this.loadedForToken = this.tokens.get();
+          this.ids$.next([...next]);
           return res.liked;
         }),
         catchError(() => {
-          return of(false);
+          // Запрос не прошёл — откатываем оптимистичное изменение.
+          const next = new Set(this.ids$.getValue());
+          if (wasLiked) next.add(id);
+          else next.delete(id);
+          this.ids$.next([...next]);
+          return of(wasLiked);
         }),
       );
   }
