@@ -217,6 +217,12 @@
             {{ ordering() ? 'Заказываем…' : (isGuest() ? 'Заказать (нужен вход)' : 'Заказать') }}
           </button>
         }
+        @if (isAdmin()) {
+          <label class="px-4 py-2 rounded-full text-sm font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/40 hover:bg-emerald-500/15 transition cursor-pointer inline-flex items-center gap-1.5">
+            📦 {{ uploading() ? 'Загружаем…' : 'Upload' }}
+            <input type="file" accept=".zip" (change)="onUpload($event)" [disabled]="uploading()" class="hidden">
+          </label>
+        }
       </div>
     </div>
 

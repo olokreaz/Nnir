@@ -25,6 +25,10 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   protected readonly videoError = signal('');
   protected readonly hasActive = signal(false);
   protected readonly resumePos = signal(0);
+  // Показывать оверлей «Продолжить с позиции?» перед стартом (как на Кинопоиске).
+  protected readonly resumePrompt = signal<number | null>(null);
+  // Текущая серия (для сериалов). null = первая. Селектор в плеере.
+  protected readonly curEp = signal<number>(0);
 
   private readonly ordersSvc = inject(OrdersService);
   private readonly watch = inject(WatchHistoryService);
@@ -33,6 +37,7 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   private readonly subs = new Subscription();
   private lastSaved = 0; // защита от частых записей при движении ползунка
   private playAfterLoad: string | null = null; // автозапуск по ?play=<orderId>
+  private resumeVideoUrl = ''; // отложенный src, когда показываем оверлей продолжения
 
   ngOnInit(): void {
     // «▶ Смотреть» со страницы тайтла ведёт сюда с ?play=<id> — открыть сразу.
@@ -81,15 +86,81 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   }
 
   /** Открыть заказ в плеере: <video src> с ?token=… — браузер сам делает
-   *  Range-запросы, файл не грузится целиком в память (блоб не годится для ГБ). */
-  play(o: Order): void {
-    if (o.status !== 'ready') return;
+   *  Range-запросы, файл не грузится целиком в память (блоб не годится для ГБ).
+   *  Если уже смотрели (сохранённая позиция/серия) — показываем Кинопоиск-оверлей
+   *  «Продолжить с позиции?» и ждём выбора до старта воспроизведения. */
+  play(o: Order | null): void {
+    if (!o || o.status !== 'ready') return;
     this.videoError.set('');
     this.playing.set(o);
-    this.videoUrl.set(this.ordersSvc.streamUrl(o.id));
-    // Если позиция уже сохранялась — начнём с неё (продолжить просмотр).
     const saved = this.watch.snapshot().find((w) => w.titleId === o.titleId);
+    // Восстановить серию (для сериалов); 0 — первая из files.
+    this.curEp.set(saved?.episode ?? 0);
     this.resumePos.set(saved?.position ?? 0);
+    this.resumePrompt.set(null);
+    const url = this.streamFor(o, this.curEp());
+    // Позиция «смотрено» есть и не в самом конце (последние 5с = досмотрен) —
+    // предложить продолжить, иначе сразу играть с начала.
+    if (this.resumePos() > 3 && saved!.duration && this.resumePos() < saved!.duration - 5) {
+      this.resumePrompt.set(this.resumePos());
+      this.resumeVideoUrl = url;
+    } else {
+      this.videoUrl.set(url);
+    }
+  }
+
+  /** URL текущей серии заказа (0 => первая; сервер вернёт filePath по умолчанию). */
+  private streamFor(o: Order, ep: number): string {
+    return this.ordersSvc.streamUrl(o.id) + `&episode=${ep}`;
+  }
+
+  /** Начать с начала (кнопка в оверлее). */
+  startOver(): void {
+    this.resumePrompt.set(null);
+    this.resumePos.set(0);
+    this.videoUrl.set(this.resumeVideoUrl || this.streamFor(this.playing()!, this.curEp()));
+  }
+
+  /** Продолжить с сохранённой позиции (кнопка в оверлее). */
+  resumePlay(): void {
+    const pos = this.resumePrompt();
+    this.resumePrompt.set(null);
+    this.videoUrl.set(this.resumeVideoUrl || this.streamFor(this.playing()!, this.curEp()));
+    this.resumePos.set(pos ?? 0);
+  }
+
+  /** Переключить серию в плеере (селектор). */
+  onEpisodeChange(e: Event): void {
+    const target = e.target as HTMLSelectElement | null;
+    const ep = target ? Number(target.value) : 0;
+    this.selectEpisode(Number.isFinite(ep) ? ep : 0);
+  }
+
+  selectEpisode(ep: number): void {
+    if (!this.playing()) return;
+    // Сохраняем позицию текущей серии перед уходом на другую.
+    const v = document.querySelector('video');
+    if (v && this.playing()) {
+      this.watch.savePosition(this.playing()!.titleId, this.curEp(), Math.floor(v.currentTime), Math.floor(v.duration || 0));
+    }
+    this.curEp.set(ep);
+    this.resumePos.set(0);
+    this.resumePrompt.set(null);
+    this.videoUrl.set(this.streamFor(this.playing()!, ep));
+  }
+
+  /** Серии из files (для селектора), или [] — у фильма одна. */
+  episodes(o: Order | null): { label: string; episode: number }[] {
+    if (!o || !o.files || o.files.length <= 1) return [];
+    return o.files.map((f) => ({ label: f.label || `E${f.episode}`, episode: f.episode || 0 }));
+  }
+
+  /** «Продолжить с MM:SS» — человекочитаемый вид для кнопки. */
+  fmtResume(sec: number): string {
+    if (!sec || sec <= 0) return '';
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+    const mmss = `${m}:${String(s).padStart(2, '0')}`;
+    return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : mmss;
   }
 
   /** Автозапуск по ?play=<id> (переход со страницы тайтла). */
@@ -110,7 +181,7 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     if (now - this.lastSaved < 5000) return;
     this.lastSaved = now;
     const o = this.playing()!;
-    this.watch.savePosition(o.titleId, o.episode || 1, Math.floor(v.currentTime), Math.floor(v.duration || 0));
+    this.watch.savePosition(o.titleId, this.curEp(), Math.floor(v.currentTime), Math.floor(v.duration || 0));
   }
 
   /** Серых-спасение при закрытии: фиксируем финальную позицию. */
@@ -118,10 +189,10 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     const v = e.target as HTMLVideoElement;
     if (!v || !this.playing()) return;
     const o = this.playing()!;
-    this.watch.savePosition(o.titleId, o.episode || 1, Math.floor(v.currentTime), Math.floor(v.duration || 0));
+    this.watch.savePosition(o.titleId, this.curEp(), Math.floor(v.currentTime), Math.floor(v.duration || 0));
   }
 
-  /** Скачок к сохранённой позиции при загрузке метаданных видео. */
+  /** Применить сохранённую позицию, если выбрали «Продолжить». */
   onMeta(e: Event): void {
     const v = e.target as HTMLVideoElement;
     if (v && this.resumePos() > 2 && v.duration) {
@@ -133,6 +204,10 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     if (this.videoUrl()) URL.revokeObjectURL(this.videoUrl()!);
     this.videoUrl.set(null);
     this.playing.set(null);
+    this.resumePrompt.set(null);
+    this.resumePos.set(0);
+    this.curEp.set(0);
+    this.resumeVideoUrl = '';
   }
 
   /** Процент готовности для статуса downloading. */

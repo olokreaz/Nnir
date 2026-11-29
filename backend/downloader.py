@@ -17,10 +17,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
 import time
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -317,13 +319,24 @@ class DownloadWorker:
             else:
                 tmp.unlink(missing_ok=True)
 
-        # Видеофайлы торрента = серии/части. Для админ-панели: сколько их, имена, размер.
+        # Видеофайлы торрента = серии/части. Структура произвольна: сериал может
+        # лежать в подпапках (MushokuTensei/*), в любом порядке имён — определяем
+        # номера серий по имени/пути и сортируем. files_json хранит серии.
         vids = sorted(
             (p for p in work.rglob("*") if p.is_file() and p.suffix.lower() in
              {".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".mpg", ".ts", ".flv"}),
             key=lambda p: p.stat().st_size, reverse=True,
         )
-        files_info = [{"name": p.name, "size": p.stat().st_size} for p in vids]
+        episodes = detect_episodes(vids)
+        # Многосерийный торрент (сериал): плеер отдаёт первую серию как target;
+        # остальные — в files (выбор серии). Одиночный фильм — как есть.
+        if episodes:
+            first = episodes[0]
+            target = Path(first["path"])
+        files_info = [{"name": d["name"], "size": d["size"],
+                       "rel": Path(d["path"]).relative_to(STREAMS_DIR).as_posix(),
+                       "season": d["season"], "episode": d["episode"], "label": d["label"]}
+                      for d in episodes]
 
         preview, fsize = await asyncio.to_thread(self._make_preview, target)
         rel = preview.relative_to(STREAMS_DIR).as_posix() if preview else ""
@@ -359,8 +372,86 @@ class DownloadWorker:
 
 
 # --------------------------------------------------------------------------- #
-#  Хелперы для эндпоинтов app.py
+#  Определение серий: структура торрента произвольна — сериал может лежать как
+#  <dir>/MushokuTensei/S01E05.mkv, так и [05] Names, EP.05, «Сезон 1/05 серия»,
+#  в любой последовательности. Ищем номер серии по имени и путям (regex).
 # --------------------------------------------------------------------------- #
+
+_EP_RE = re.compile(r"""(?ix)
+    # S01E05 — классический маркер серии
+    (?:s(?P<s>\d{1,2}))\s*[ex]\s*\.?\s*(?P<e>\d{1,4})
+    | # 1x05 / 5x10 (номер сезона x серия)
+    (?P<sx>\d{1,2})\s*x\s*\.?\s*(?P<e2x>\d{1,4})
+    | # 05 / 05.5 из [..] (..), «..», - .., .. название, или начало без тэга
+    # (не префикс «1x»/«1e»/год-с-точкой — иначе ловим единицу из «1x05»)
+    (?:\[|\]|\(|\)|«|»| - | |_|\b|^)\s*(?P<e3>\d{1,4}(?:\.5)?)\s*(?!\d|[\d.]*\.\d|[eEixp])
+    | # episode/эпизод/серия N
+    (?:ep(?:isode)?|серия|эпизод|ep\.?)\s*\D{0,2}(?P<e4>\d{1,4})
+""")
+
+_SEASON_RE = re.compile(r"(?ix)(?:season|сезон)\s*[—-]?\s*(?P<s>\d{1,2})|s(?P<s2>\d{1,2})$")
+
+
+def _try_int(tok: str) -> int | None:
+    try:
+        return int(tok)
+    except ValueError:
+        return None
+
+
+def detect_episodes(files: list[Path]) -> list[dict]:
+    """Сопоставить видеофайлам номера сезона/серии. files — любые (не одноуровневые).
+
+    Возвращает список [{path, name, size, season, episode, label}], сортированный
+    по (season, episode). Если номер не найден — episode=0 (порядок по имени/as-is).
+    Правила (по приоритету): подпапка сезона → SxxExx → 'x05'/E05 → [05]/.../целое
+    число из имени → номер серии из «серия/эпизод N». Это надёжно для типовых
+    раздач (rutor/TPB/nyaa): [NanakoRaws] ... 998 ..., «s01e05», «- 05», «1x5»."""
+    out: list[dict] = []
+    for p in files:
+        stem = p.stem
+        rel = p.as_posix().lower()
+        # Сезон из полного пути (подпапка «Season 1» / «Сезон 1» / «S1»).
+        season = None
+        for part in p.parts:
+            m = _SEASON_RE.search(part)
+            if m:
+                season = _try_int(m.group("s") or m.group("s2"))
+                if season:
+                    break
+        # Номер серии: SxxExx, x05, [number], «number», - number, epN.
+        episode = None
+        m = _EP_RE.search(stem) or _EP_RE.search(rel)
+        if m:
+            ep = m.group("e") or m.group("e2x") or m.group("e3") or m.group("e4")
+            episode = _try_int(ep)
+            # SxxExx / 1x05 задают и сезон из той же строки.
+            if season is None:
+                sx = m.group("s") or m.group("sx")
+                if sx:
+                    season = _try_int(sx)
+            # e3 — «голое» число (без s/e/x); отбросить год 19xx/20xx.
+            if m.group("e3") is not None and episode and 1900 <= episode <= 2100:
+                episode = None
+        if episode is None:
+            # Число где-то в имени (но не год 19xx/20xx и не 1080/720/и т.п.)
+            for tok in re.findall(r"\d{1,4}", stem):
+                n = _try_int(tok)
+                if n and not (1900 <= n <= 2100) and not (n > 200) and n > 0:
+                    episode = n
+                    break
+        out.append({
+            "path": str(p),
+            "name": p.name,
+            "size": p.stat().st_size,
+            "season": season or 1,
+            "episode": episode or 0,
+            "label": (f"{('S%02dE%02d' % (season, episode))}" if season and episode
+                      else (f"E{episode:02d}" if episode else p.name)),
+        })
+    out.sort(key=lambda d: (d["season"], d["episode"]))
+    return out
+
 
 def create_order(db: sqlite3.Connection, user_id, title_id, episode,
                  source, magnet, run_title, size_bytes: int = 0,
@@ -508,3 +599,83 @@ def admin_delete_order(db: sqlite3.Connection, order_id: str) -> bool:
     if work.exists():
         shutil.rmtree(work, ignore_errors=True)
     return True
+
+
+def create_upload_order(db: sqlite3.Connection, user_id, title_id: str,
+                        title: str, archive_bytes: bytes) -> str:
+    """Админ загрузил свой архив (zip/torrent-папка) на тайтл: распаковываем в
+    /srv/streams/<order_id>/, определяем серии, помечаем ready. Возвращает id."""
+    oid = "d-" + secrets.token_hex(8)
+    now = _now_iso()
+    work = STREAMS_DIR / oid
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        import io
+        zf = zipfile.ZipFile(io.BytesIO(archive_bytes))
+        # защита от zip-slip: имена не выходят за папку заказа
+        for name in zf.namelist():
+            path = work / name
+            if not str(path.resolve()).startswith(str(work.resolve())):
+                continue
+        zf.extractall(work)
+    except zipfile.BadZipFile:
+        # не zip — может быть отдельным видеофайлом (rar/torrent не поддерживаем)
+        shutil.rmtree(work, ignore_errors=True)
+        raise ValueError("Архив не распознан (ожидался .zip)")
+
+    # серии в распакованном дереве (рекурсивно — turrent-папки произвольной глубины)
+    vids = sorted(
+        (p for p in work.rglob("*") if p.is_file() and p.suffix.lower() in
+         {".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".mpg", ".ts", ".flv"}),
+        key=lambda p: p.stat().st_size, reverse=True,
+    )
+    if not vids:
+        shutil.rmtree(work, ignore_errors=True)
+        raise ValueError("В архиве нет видео-файлов (.mp4/.mkv/…)")
+
+    episodes = detect_episodes(vids)
+    first = Path(episodes[0]["path"])
+    # mkv → mp4 (remux), как в воркере, для воспроизведения в Chromium
+    if first.suffix.lower() == ".mkv":
+        mp4 = first.with_suffix(".mp4")
+        tmp = mp4.with_suffix(".mp4.tmp")
+        r = os.system(f'ffmpeg -y -v error -i "{first}" -c copy -movflags +faststart -f mp4 "{tmp}"')
+        if r == 0 and tmp.exists() and tmp.stat().st_size > 1024 * 1024:
+            first.unlink(missing_ok=True)
+            first = tmp.rename(mp4)
+        else:
+            tmp.unlink(missing_ok=True)
+    # превью-кадр
+    preview = _make_preview_for(first)
+
+    files_info = [{"name": d["name"], "size": d["size"],
+                   "rel": Path(d["path"]).relative_to(STREAMS_DIR).as_posix(),
+                   "season": d["season"], "episode": d["episode"], "label": d["label"]}
+                  for d in episodes]
+    db.execute(
+        "INSERT INTO downloads (id, user_id, title_id, episode, source, magnet, title, "
+        "status, progress, file_path, file_size, preview, error, created_at, updated_at, "
+        "files_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (oid, user_id, title_id, episodes[0]["episode"] or 1, "upload", "", title,
+         READY, 1.0, str(first), first.stat().st_size, preview, "", now, now,
+         json.dumps(files_info, ensure_ascii=False)),
+    )
+    db.commit()
+    return oid
+
+
+def _make_preview_for(media: Path) -> str:
+    """Превью-кадр для файла (копия логики воркера, без класса)."""
+    out = media.parent / "preview.jpg"
+    probe = os.popen(
+        f'ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 '
+        f'"{media}"'
+    ).read().strip()
+    try:
+        dur = float(probe)
+    except ValueError:
+        dur = 60.0
+    ts = min(max(dur * 0.25, 1.0), dur - 1.0)
+    os.system(f'ffmpeg -y -v error -ss {ts:.2f} -i "{media}" -frames:v 1 -vf scale=960:-2 '
+              f'"{out}" >/dev/null 2>&1')
+    return out.relative_to(STREAMS_DIR).as_posix() if out.exists() else ""

@@ -22,6 +22,10 @@ export interface Order {
   createdAt: string;
   /** Аналоги (другие magnet той же раздачи) — видны админу в панели. */
   alternatives?: TorrentAlt[];
+  /** Видеофайлы торрента (= серии): [{name, size, season, episode, label}]. */
+  files?: { name: string; size: number; season?: number; episode?: number; label?: string }[];
+  /** Текущая серия в плеере (для сериалов). */
+  curEpisode?: number;
 }
 
 /** Одна альтернативная раздача (magnet) из трекерного поиска. */
@@ -41,8 +45,6 @@ export interface AdminOrder extends Order {
   magnet?: string;
   /** Заявленный размер раздачи (из трекера). */
   torrentSize?: number;
-  /** Видеофайлы торрента (= серии): [{name, size}]. */
-  files?: { name: string; size: number }[];
 }
 
 /**
@@ -130,6 +132,23 @@ export class OrdersService {
     return this.http
       .post<{ rejected: boolean }>(`/api/admin/orders/${id}/reject`, {})
       .pipe(apiErrors(), map(() => true), catchError(() => of(false)));
+  }
+
+  /** [Админ] Загрузить свой архив на тайтл (.zip с видео). Готов сразу. */
+  adminUpload(titleId: string, file: File): Observable<Order | null> {
+    if (!this.tokens.get()) return of(null);
+    const fd = new FormData();
+    fd.append('archive', file);
+    return this.http
+      .post<{ order: Order }>(`/api/admin/upload?title_id=${encodeURIComponent(titleId)}`, fd)
+      .pipe(
+        apiErrors(),
+        map((res) => {
+          this.changed.next();
+          return res.order;
+        }),
+        catchError(() => of(null)),
+      );
   }
 
   /** Админ: удалить заказ полностью (БД + файлы с диска). */

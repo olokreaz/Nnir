@@ -98,11 +98,39 @@
     @if (videoError()) {
       <div class="px-4 py-20 text-center text-rose-400">{{ videoError() }}</div>
     } @else {
-      @if (videoUrl()) {
-        <video controls autoplay class="w-full flex-1 bg-black" (click)="$event.stopPropagation()"
-           (timeupdate)="onTime($event)" (pause)="onPause($event)" (loadedmetadata)="onMeta($event)" [src]="videoUrl()!"></video>
+      @if (resumePrompt() !== null) {
+        <div class="flex-1 flex flex-col items-center justify-center gap-5 bg-black px-6 text-center" (click)="$event.stopPropagation()">
+          <p class="text-white/90 text-sm sm:text-base">🎬 Уже смотрели это — продолжить с {{ fmtResume(resumePrompt()!) }}?</p>
+          <div class="flex flex-col w-full max-w-xs gap-2">
+            <button (click)="resumePlay()"
+                    class="w-full px-6 py-3 rounded-full font-semibold bg-neon-rose text-white hover:opacity-90 transition cursor-pointer">
+              ▶ Продолжить с {{ fmtResume(resumePrompt()!) }}
+            </button>
+            <button (click)="startOver()"
+                    class="w-full px-6 py-3 rounded-full font-semibold bg-surface2 text-white/90 border border-border hover:border-neon-violet/60 transition cursor-pointer">
+              ↺ С начала
+            </button>
+          </div>
+        </div>
       } @else {
-        <div class="flex-1 flex items-center justify-center text-white/60">Загрузка видео…</div>
+        <div class="flex-1 flex flex-col bg-black relative">
+          @if (episodes(playing()).length > 1) {
+            <div class="absolute top-2 right-2 z-10 flex items-center gap-1" (click)="$event.stopPropagation()">
+              <select (change)="onEpisodeChange($event)"
+                      class="bg-black/70 border border-white/20 text-white text-xs rounded-lg px-2 py-1.5 cursor-pointer">
+                @for (e of episodes(playing()); track e.episode) {
+                  <option [value]="e.episode" [selected]="e.episode === curEp()">{{ e.label }}</option>
+                }
+              </select>
+            </div>
+          }
+          @if (videoUrl()) {
+            <video controls autoplay class="w-full flex-1 bg-black" (click)="$event.stopPropagation()"
+               (timeupdate)="onTime($event)" (pause)="onPause($event)" (loadedmetadata)="onMeta($event)" [src]="videoUrl()!"></video>
+          } @else {
+            <div class="flex-1 flex items-center justify-center text-white/60">Загрузка видео…</div>
+          }
+        </div>
       }
     }
   </div>

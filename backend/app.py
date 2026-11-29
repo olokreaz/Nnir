@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import snowballstemmer
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, status, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -1630,19 +1630,56 @@ def admin_delete(order_id: str,
     return {"deleted": True}
 
 
+@app.post("/api/admin/upload")
+async def admin_upload(archive: UploadFile = File(...),
+                       title_id: str = Query(...),
+                       conn: sqlite3.Connection = Depends(get_db),
+                       user: sqlite3.Row = Depends(admin_required)):
+    """Админ загружает свой архив (.zip с видео/сериями) прямо на тайтл —
+    без торрента. Распаковывается, серии определяются автоматически, заказ готов
+    к просмотру сразу. Размер лимитируем (50 МБ), чтобы не забивать диск."""
+    row = conn.execute("SELECT title FROM titles WHERE id = ?", (title_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
+    MAX_UPLOAD = 50 * 1024 * 1024
+    data = await archive.read(MAX_UPLOAD + 1)
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Архив больше 50 МБ")
+    if not data:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Пустой файл")
+    try:
+        oid = DLMOD.create_upload_order(conn, user["id"], title_id,
+                                        row["title"] or title_id, data)
+    except ValueError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+    return {"order": DLMOD.order_info(conn, oid)}
+
+
 @app.get("/api/stream/{order_id}")
-def stream_order(order_id: str, conn: sqlite3.Connection = Depends(get_db),
+def stream_order(order_id: str, episode: int | None = Query(default=None, ge=1),
+                 conn: sqlite3.Connection = Depends(get_db),
                  user: sqlite3.Row = Depends(stream_auth)):
     """Видео-файл заказа с поддержкой Range (HTML5-видео ищет по файлу).
     Авторизация — ?token=… (в <video src> нельзя приложить Bearer-заголовок),
     поэтому токен передаётся query-параметром. Range запрашивает сам браузер.
-    Отметка просмотра — см. POST /api/watch (эпизод/позиция)."""
+    Для сериала: ?episode=N выбирает конкретную серию из files_json (иначе —
+    первая). Отметка просмотра — см. POST /api/watch (эпизод/позиция)."""
     info = DLMOD.order_info(conn, order_id)
     if info is None or info["user_id"] != user["id"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
     if info["status"] != DLMOD.READY or not info.get("filePath"):
         raise HTTPException(status.HTTP_409_CONFLICT, "Файл ещё не готов")
     path = Path(info["filePath"])
+    # ?episode=N — серия из files (пути сохранены rel в files_json при готовности).
+    if episode is not None:
+        for f in info.get("files", []):
+            if f.get("episode") == episode and f.get("rel"):
+                cand = DLMOD.STREAMS_DIR / f["rel"]
+                if cand.exists():
+                    path = cand
+                    break
+        else:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Серия не найдена")
     if not path.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл пропал с диска")
     # Content-Type по реальному расширению: mkv ≠ mp4, браузер откажется

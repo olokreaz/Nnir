@@ -38,6 +38,7 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   protected readonly similar = signal<Title[]>([]);
 
   protected readonly isGuest = signal(true);
+  protected readonly isAdmin = signal(false);
   protected readonly userName = signal('');
   // Раздачи по торрент-трекерам («Где скачать»): null — ещё не грузили,
   // переключатель виден всегда, список подгружается при клике.
@@ -64,6 +65,7 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
     this.subs.add(
       this.auth.user.subscribe((u) => {
         this.isGuest.set(u === null);
+        this.isAdmin.set(u?.isAdmin ?? false);
         this.userName.set(u?.name ?? '');
       }),
     );
@@ -180,6 +182,29 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
     this.subs.add(
       this.ordersSvc.order(this.id).subscribe((o) => {
         this.ordering.set(false);
+        if (o) {
+          this.myOrder.set(o);
+          this.ordersSvc.remember(o);
+        }
+      }),
+    );
+  }
+
+  /** [Админ] Загрузить свой архив (.zip) прямо на тайтл — без торрента. */
+  protected readonly uploading = signal(false);
+  onUpload(e: Event): void {
+    const input = e.target as HTMLInputElement;
+    const file = input?.files?.[0] ?? null;
+    this.upload(file);
+    input.value = ''; // чтобы можно было выбрать тот же файл повторно
+  }
+
+  upload(file: File | null): void {
+    if (!file || !this.id || this.uploading()) return;
+    this.uploading.set(true);
+    this.subs.add(
+      this.ordersSvc.adminUpload(this.id, file).subscribe((o) => {
+        this.uploading.set(false);
         if (o) {
           this.myOrder.set(o);
           this.ordersSvc.remember(o);
