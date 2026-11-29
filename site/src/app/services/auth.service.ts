@@ -31,6 +31,37 @@ export class AuthService {
 
   constructor() {
     this.restore();
+    // Профиль в localStorage мог устареть (isAdmin изменился, токен протух) —
+    // при загрузке перепроверяем на сервере и обновляем права.
+    this.refreshMe();
+  }
+
+  /** Перезагрузить актуальный профиль с сервера (после рестарта/смены прав). */
+  private refreshMe(): void {
+    if (!this.tokens.get()) return;
+    this.http
+      .get<User>('/api/auth/me')
+      .pipe(apiErrors())
+      .subscribe({
+        next: (u) => {
+          this.saveUser(u);
+        },
+        error: () => {
+          // Токен протух/недействителен — профиль в localStorage недостоверен.
+          this.clearSession();
+        },
+      });
+  }
+
+  /** Сохранить токен + профиль, сделать пользователя текущим. */
+  private adoptSession(res: AuthResponse): void {
+    this.tokens.set(res.token);
+    this.saveUser(res.user);
+  }
+
+  private saveUser(u: User): void {
+    localStorage.setItem('nnir:user', JSON.stringify(u));
+    this.current$.next(u);
   }
 
   /** Восстановить сессию после перезагрузки (профиль сохранён в localStorage). */
@@ -86,13 +117,6 @@ export class AuthService {
         return of(undefined);
       }),
     );
-  }
-
-  /** Сохранить токен + профиль, сделать пользователя текущим. */
-  private adoptSession(res: AuthResponse): void {
-    this.tokens.set(res.token);
-    localStorage.setItem('nnir:user', JSON.stringify(res.user));
-    this.current$.next(res.user);
   }
 
   clearSession(): void {
