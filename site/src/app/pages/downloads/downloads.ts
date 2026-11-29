@@ -2,11 +2,15 @@ import { Component, CUSTOM_ELEMENTS_SCHEMA, OnDestroy, OnInit, inject, signal } 
 import { DatePipe } from '@angular/common';
 import { RouterLink, ActivatedRoute } from '@angular/router';
 import { Subscription, interval, fromEvent, switchMap } from 'rxjs';
+import { HttpClient } from '@angular/common/http';
 import { OrdersService, Order } from '../../services/orders.service';
 import { ActivityService, ActivityEvent } from '../../services/activity.service';
 import { apiErrors } from '../../services/auth.service';
 import { WatchHistoryService } from '../../services/watch-history.service';
 import { TokenStore } from '../../services/token-store';
+
+/** Глава видеофайла (из mkv/mp4 через ffprobe — как секции на YouTube). */
+export interface Chapter { title: string; start: number; end: number; dur: number }
 
 /**
  * «Недавние»: лента последних взаимодействий (посмотрел, заказал, в избранное,
@@ -32,9 +36,12 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   protected readonly resumePrompt = signal<number | null>(null);
   // Текущая серия (для сериалов). null = первая. Селектор в плеере.
   protected readonly curEp = signal<number>(0);
+  // Главы видеофайла (Intro/OP/Part A… — как секции на YouTube).
+  protected readonly chapters = signal<Chapter[]>([]);
 
   private readonly ordersSvc = inject(OrdersService);
   private readonly activitySvc = inject(ActivityService);
+  private readonly http = inject(HttpClient);
   private readonly watch = inject(WatchHistoryService);
   private readonly route = inject(ActivatedRoute);
   private readonly tokens = inject(TokenStore);
@@ -65,6 +72,10 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     // Лента «Недавние»: события с сервера + реактивное обновление.
     this.activitySvc.load();
     this.subs.add(this.activitySvc.events.subscribe((ev) => this.events.set(ev)));
+    // Обновление страницы/уход — сохранить позицию, не дожидаясь 5-сек таймера.
+    this.subs.add(
+      fromEvent(document, 'pagehide').subscribe(() => this.savePosNow()),
+    );
     this.refresh();
     // пока есть активные — поллим
     this.subs.add(
@@ -127,7 +138,23 @@ export class DownloadsComponent implements OnInit, OnDestroy {
       this.resumeVideoUrl = url;
     } else {
       this.videoUrl.set(url);
+      this.applyPrefsDelayed();
     }
+    this.loadChapters(o, this.curEp());
+  }
+
+  /** Применить сохранённые громкость/скорость после подключения плеера. */
+  private applyPrefsDelayed(): void {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const p = document.querySelector('media-player');
+        if (!p) return;
+        const vol = Number(localStorage.getItem('nnir:volume'));
+        if (Number.isFinite(vol) && vol >= 0 && vol <= 1) p.volume = vol;
+        const rate = Number(localStorage.getItem('nnir:rate'));
+        if (Number.isFinite(rate) && rate > 0 && rate <= 3) p.playbackRate = rate;
+      });
+    });
   }
 
   /** URL текущей серии заказа (0 => первая; сервер вернёт filePath по умолчанию). */
@@ -176,6 +203,48 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     this.resumePos.set(0);
     this.resumePrompt.set(null);
     this.videoUrl.set(this.streamFor(this.playing()!, ep));
+    this.applyPrefsDelayed();
+    this.loadChapters(this.playing()!, ep);
+  }
+
+  /** Главы текущей серии — GET /api/stream/{id}/chapters?episode=N. */
+  loadChapters(o: Order, ep: number): void {
+    this.chapters.set([]);
+    const t = this.tokens?.get?.() ?? null;
+    const q = t ? `?episode=${ep}&token=${encodeURIComponent(t)}` : `?episode=${ep}`;
+    this.http.get<Chapter[]>(`/api/stream/${o.id}/chapters${q}`)
+      .pipe(apiErrors())
+      .subscribe({
+        next: (ch) => this.chapters.set(Array.isArray(ch) ? ch : []),
+        error: () => this.chapters.set([]),
+      });
+  }
+
+  /** Перейти к главе (клик по секции — как на YouTube). */
+  seekChapter(start: number): void {
+    const p = document.querySelector('media-player') as ({ currentTime?: number } | null);
+    if (p) p.currentTime = start;
+  }
+
+  /** Громкость → localStorage (переживает перезагрузку). */
+  onVolume(e: Event): void {
+    const d = (e as CustomEvent).detail;
+    const v = typeof d === 'number' ? d : (d as { volume?: number } | null)?.volume;
+    if (typeof v === 'number') localStorage.setItem('nnir:volume', String(v));
+  }
+
+  /** Скорость → localStorage. */
+  onRate(e: Event): void {
+    const d = (e as CustomEvent).detail;
+    const r = typeof d === 'number' ? d : (d as { playbackRate?: number } | null)?.playbackRate;
+    if (typeof r === 'number') localStorage.setItem('nnir:rate', String(r));
+  }
+
+  /** Секунды → «MM:SS» / «H:MM:SS» (метки глав). */
+  fmtSec(sec: number): string {
+    if (!Number.isFinite(sec) || sec < 0) return '0:00';
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+    return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
   }
 
   /** Метка текущей серии (для заголовка grid-списка в плеере). */
@@ -241,6 +310,7 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   }
 
   closePlayer(): void {
+    this.savePosNow();
     if (this.videoUrl()) URL.revokeObjectURL(this.videoUrl()!);
     this.videoUrl.set(null);
     this.playing.set(null);
@@ -248,6 +318,18 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     this.resumePos.set(0);
     this.curEp.set(0);
     this.resumeVideoUrl = '';
+    this.chapters.set([]);
+  }
+
+  /** Мгновенно сохранить текущую позицию (закрытие, уход со страницы). */
+  private savePosNow(): void {
+    if (!this.playing() || !this.videoUrl()) return;
+    const p = document.querySelector('media-player') as ({ currentTime?: number; duration?: number } | null);
+    if (!p) return;
+    this.watch.savePosition(
+      this.playing()!.titleId, this.curEp(),
+      Math.floor(p.currentTime ?? 0), Math.floor(p.duration ?? 0),
+    );
   }
 
   /** Процент готовности для статуса downloading. */

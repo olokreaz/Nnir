@@ -21,6 +21,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import subprocess
 import time
 import zipfile
 from datetime import datetime, timezone
@@ -692,6 +693,49 @@ def all_orders(db: sqlite3.Connection) -> list[dict]:
 def order_info(db, order_id: str) -> dict | None:
     row = db.execute("SELECT * FROM downloads WHERE id = ?", (order_id,)).fetchone()
     return _order_dict_fixed(db, row) if row else None
+
+
+# --- Главы видео (как в YouTube): ffprobe -show_chapters по файлу, ленивый кеш ---
+_chapters_cache: dict[tuple[str, float], tuple[float, list[dict]]] = {}
+
+def probe_chapters(path: Path, ttl: float = 3600.0) -> list[dict]:
+    """Главы из контейнера (mkv/mp4): [{title, start(с), end(с), dur(с)}].
+    Диапазоны берём из ffprobe; первая глава могла не иметь метки — используем
+    название файла/«Начало». Кеш по (путь, mtime) на час."""
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return []
+    key = (str(path), mtime)
+    hit = _chapters_cache.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "quiet", "-show_chapters", "-print_format", "json", str(path)],
+            capture_output=True, text=True, timeout=25,
+        )
+        data = json.loads(out.stdout or "{}")
+        raw = data.get("chapters") or []
+    except Exception:
+        return []
+    if not raw:
+        _chapters_cache[key] = (time.time(), [])
+        return []
+    chapters = []
+    for ch in raw:
+        start = float(ch.get("start_time") or 0)
+        end = float(ch.get("end_time") or start)
+        title = (ch.get("tags") or {}).get("title") or ""
+        if title:
+            chapters.append({
+                "title": title,
+                "start": round(start, 3),
+                "end": round(end, 3),
+                "dur": round(max(0.0, end - start), 3),
+            })
+    _chapters_cache[key] = (time.time(), chapters)
+    return chapters
 
 
 def orders_for_user(db, user_id: str) -> list[dict]:

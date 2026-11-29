@@ -2160,6 +2160,30 @@ def stream_preview(order_id: str, conn: sqlite3.Connection = Depends(get_db),
     return FileResponse(path, media_type="image/jpeg")
 
 
+@app.get("/api/stream/{order_id}/chapters")
+def stream_chapters(order_id: str, episode: int | None = Query(default=None, ge=0),
+                    conn: sqlite3.Connection = Depends(get_db),
+                    user: sqlite3.Row = Depends(stream_auth)):
+    """Главы видеофайла ({title, start, end, dur}) — как секции на YouTube.
+    Лениво читаются ffprobe -show_chapters из контейнера (mkv/mp4): это
+    настоящие главы, что кладут рипперы (Intro / Part A / Part B / OP / PV…).
+    Кеш в памяти на час. Тот же выбор файла, что и в /api/stream (эпизод)."""
+    info = DLMOD.order_info(conn, order_id)
+    if info is None or info["user_id"] != user["id"] or info["status"] != DLMOD.READY or not info.get("filePath"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
+    path = Path(info["filePath"])
+    if episode:
+        for f in info.get("files", []):
+            if f.get("episode") == episode and f.get("rel"):
+                cand = DLMOD.STREAMS_DIR / f["rel"]
+                if cand.exists():
+                    path = cand
+                    break
+    if not path.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл пропал с диска")
+    return DLMOD.probe_chapters(path)
+
+
 # ------------------------------ Авторизация --------------------------------- #
 
 @app.post("/api/auth/register")

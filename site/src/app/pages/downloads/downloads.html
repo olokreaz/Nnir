@@ -121,18 +121,31 @@
   }
 </main>
 
-<!-- Плеер (фиксирован на весь экран при открытии) -->
+<!-- Плеер: как в демо VidStack — тёмный кинозал, видео 16:9 по центру,
+     под ним главы (секции как на YouTube) и выбор серии. -->
 @if (playing()) {
   <div class="fixed inset-0 z-50 bg-black flex flex-col">
-    <div class="flex items-center justify-between px-4 py-2.5 border-b border-white/10 bg-black/90 backdrop-blur">
+    <!-- шапка кинотеатра: название + выбор серии (как в тайтлах) + закрыть -->
+    <div class="flex items-center justify-between px-4 sm:px-6 py-3 border-b border-white/10">
       <div class="min-w-0">
-        <div class="text-sm font-semibold text-white truncate">{{ playing()!.title }}</div>
+        <div class="text-sm sm:text-base font-semibold text-white truncate">{{ playing()!.title }}</div>
         @if (episodes(playing()).length > 1) {
-          <div class="text-[11px] text-white/50">Серия {{ curEpLabel() }} · {{ episodes(playing()).length }} всего</div>
+          <div class="text-[11px] text-white/50 mt-0.5">Серия {{ curEpLabel() }} · {{ episodes(playing()).length }} всего</div>
         }
       </div>
-      <button (click)="closePlayer()" class="text-white/70 hover:text-white text-xl px-2.5 py-1 -mr-1 rounded-lg hover:bg-white/10 transition cursor-pointer" title="Закрыть (Esc)">✕</button>
+      <div class="flex items-center gap-3 shrink-0 ml-4">
+        @if (episodes(playing()).length > 1) {
+          <select (change)="onEpisodeChange($event)" [value]="curEp()"
+                  class="bg-surface2 border border-border rounded-lg px-3 py-1.5 text-xs text-pastel focus:outline-none focus:border-neon-violet/60 cursor-pointer">
+            @for (e of episodes(playing()); track e.episode) {
+              <option [value]="e.episode">{{ e.label }}</option>
+            }
+          </select>
+        }
+        <button (click)="closePlayer()" class="text-white/70 hover:text-white text-xl px-2.5 py-1 -mr-1 rounded-lg hover:bg-white/10 transition cursor-pointer" title="Закрыть (Esc)">✕</button>
+      </div>
     </div>
+
     @if (videoError()) {
       <div class="flex-1 px-4 py-20 text-center text-rose-400">{{ videoError() }}</div>
     } @else {
@@ -151,33 +164,34 @@
           </div>
         </div>
       } @else if (videoUrl()) {
-        <div class="flex-1 flex flex-col lg:flex-row min-h-0">
-          <!-- Видео (VidStack) — заполняет всё свободное пространство -->
-          <div class="flex-1 lg:flex-1 min-h-0 min-w-0 bg-black flex items-center justify-center">
+        <!-- сцена: видео по центру, максимум 16:9 -->
+        <div class="flex-1 min-h-0 flex flex-col overflow-y-auto">
+          <div class="flex-1 min-h-0 flex items-center justify-center p-0 sm:p-4">
             <media-player
                 [attr.src]="videoUrl()!"
                 media-type="video"
                 class="nnir-player"
+                [attr.poster]="playing()!.preview ? previewUrl(playing()!) : null"
                 (time-update)="onTime($event)"
                 (pause)="onPause($event)"
-                (loaded-metadata)="onMeta($event)">
+                (loaded-metadata)="onMeta($event)"
+                (volume-change)="onVolume($event)"
+                (rate-change)="onRate($event)">
               <media-provider></media-provider>
               <media-video-layout></media-video-layout>
             </media-player>
           </div>
-          <!-- Серии: справа на десктопе, горизонтальная лента снизу на мобильном -->
-          @if (episodes(playing()).length > 1) {
-            <div class="shrink-0 bg-black lg:w-64 lg:border-l lg:border-white/10 flex flex-col min-h-0">
-              <div class="hidden lg:flex items-center justify-between px-4 py-2.5 text-xs font-bold text-white/70 border-b border-white/10 shrink-0">
-                <span>Серии</span>
-                <span class="text-white/40 font-medium">{{ curEpLabel() }}</span>
-              </div>
-              <div class="flex lg:flex-col gap-1.5 lg:gap-1 overflow-x-auto lg:overflow-y-auto flex-1 min-h-0 px-3 py-2 lg:py-3">
-                @for (e of episodes(playing()); track e.episode) {
-                  <button (click)="selectEpisode(e.episode)"
-                          class="shrink-0 px-3.5 lg:px-2.5 py-2 rounded-lg text-xs font-semibold border transition cursor-pointer
-                                 {{ e.episode === curEp() ? 'bg-neon-rose/25 border-neon-rose/60 text-white' : 'bg-surface border-border text-mute hover:border-neon-violet/60 hover:text-pastel' }}">
-                    {{ e.label }}
+
+          <!-- Главы (секции как на YouTube): Intro / Part A / OP / PV… -->
+          @if (chapters().length > 1) {
+            <div class="shrink-0 px-4 sm:px-6 py-3 border-t border-white/10">
+              <div class="text-xs font-bold text-white/60 mb-2">Главы</div>
+              <div class="flex gap-2 overflow-x-auto pb-1">
+                @for (ch of chapters(); track ch.start) {
+                  <button (click)="seekChapter(ch.start)"
+                          class="shrink-0 flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface2 border border-border text-[11px] hover:border-neon-violet/60 transition cursor-pointer">
+                    <span class="text-neon-violet/80 font-semibold">{{ fmtSec(ch.start) }}</span>
+                    <span class="text-pastel/90">{{ ch.title }}</span>
                   </button>
                 }
               </div>
