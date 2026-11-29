@@ -2160,6 +2160,31 @@ def stream_preview(order_id: str, conn: sqlite3.Connection = Depends(get_db),
     return FileResponse(path, media_type="image/jpeg")
 
 
+@app.get("/api/stream/{order_id}/episode-preview")
+def stream_episode_preview(order_id: str, episode: int = Query(default=0, ge=0),
+                           conn: sqlite3.Connection = Depends(get_db),
+                           user: sqlite3.Row = Depends(stream_auth)):
+    """Кадр-миниатюра конкретной серии для списка эпизодов в плеере."""
+    info = DLMOD.order_info(conn, order_id)
+    if info is None or info["user_id"] != user["id"] or info["status"] != DLMOD.READY:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
+    path = Path(info.get("filePath") or "")
+    if episode:
+        match = next((f for f in info.get("files", [])
+                      if f.get("episode") == episode and f.get("rel")), None)
+        if match:
+            candidate = (DLMOD.STREAMS_DIR / match["rel"]).resolve()
+            try:
+                candidate.relative_to(DLMOD.STREAMS_DIR.resolve())
+            except ValueError:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл серии не найден")
+            path = candidate
+    preview = DLMOD.episode_preview_path(path)
+    if not preview:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Нет превью серии")
+    return FileResponse(preview, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+
 @app.get("/api/stream/{order_id}/chapters")
 def stream_chapters(order_id: str, episode: int | None = Query(default=None, ge=0),
                     conn: sqlite3.Connection = Depends(get_db),

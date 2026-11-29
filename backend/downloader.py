@@ -901,6 +901,33 @@ def create_upload_order(db: sqlite3.Connection, user_id, title_id: str,
     return oid
 
 
+def episode_preview_path(media: Path) -> Path | None:
+    """Лениво создать и вернуть миниатюру серии; None, если кадр недоступен."""
+    try:
+        if not media.is_file():
+            return None
+        out = media.with_name(f"{media.stem}.nnir-preview.jpg")
+        if out.is_file() and out.stat().st_mtime >= media.stat().st_mtime:
+            return out
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(media)],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        duration = float(probe.stdout.strip()) if probe.returncode == 0 else 0.0
+        if duration <= 2:
+            return None
+        stamp = min(max(duration * 0.18, 1.0), duration - 1.0)
+        result = subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-ss", f"{stamp:.2f}", "-i", str(media),
+             "-frames:v", "1", "-vf", "scale=480:-2", str(out)],
+            capture_output=True, timeout=40, check=False,
+        )
+        return out if result.returncode == 0 and out.is_file() else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
 def _make_preview_for(media: Path) -> str:
     """Превью-кадр для файла (копия логики воркера, без класса)."""
     out = media.parent / "preview.jpg"

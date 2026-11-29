@@ -126,11 +126,13 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     const forcedEp = this.playAfterEpisode;
     this.playAfterEpisode = null;
     const saved = this.watch.snapshot().find((w) => w.titleId === o.titleId);
-    // Восстановить серию (для сериалов); 0 — первая из files.
-    this.curEp.set(forcedEp ?? saved?.episode ?? 0);
+    // В заказах нумерация начинается с 1; используем реальный номер первого
+    // файла, чтобы карточка серии сразу совпадала с открытым видео.
+    const initialEp = forcedEp ?? saved?.episode ?? o.files?.[0]?.episode ?? 0;
+    this.curEp.set(initialEp);
     this.resumePos.set(saved?.position ?? 0);
     this.resumePrompt.set(null);
-    const url = this.streamFor(o, this.curEp());
+    const url = this.streamFor(o, initialEp);
     // Позиция «смотрено» есть и не в самом конце (последние 5с = досмотрен) —
     // предложить продолжить, иначе сразу играть с начала.
     if (forcedEp === null && this.resumePos() > 3 && saved!.duration && this.resumePos() < saved!.duration - 5) {
@@ -337,7 +339,15 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     return Math.round((o.progress ?? 0) * 100);
   }
 
-  /** URL превью-кадра (тоже ?token=… — <img> не умеет Bearer-заголовок). */
+  /** URL кадра конкретной серии для фонового кадра и карточки-миниатюры. */
+  episodePreviewUrl(o: Order, ep: number): string {
+    const t = this.tokens.get();
+    const query = new URLSearchParams({ episode: String(ep) });
+    if (t) query.set('token', t);
+    return `/api/stream/${encodeURIComponent(o.id)}/episode-preview?${query.toString()}`;
+  }
+
+  /** URL превью-кадра заказа (тоже ?token=… — <img> не умеет Bearer-заголовок). */
   previewUrl(o: Order): string {
     const t = this.tokens?.get?.() ?? null;
     return t ? `/api/stream/${o.id}/preview?token=${encodeURIComponent(t)}` : `/api/stream/${o.id}/preview`;

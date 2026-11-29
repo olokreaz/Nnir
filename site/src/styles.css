@@ -37,23 +37,73 @@ body {
   }
 }
 
-/* --- Плеер VidStack: вписывается 16:9 в центр «кинотеатра» (как демо) ---
-   Контейнер — flex-центр; плеер держит пропорции и не вылезает ни по
-   ширине, ни по высоте (letterbox: чёрные поля сверху/снизу, если места
-   больше, чем 16:9). Внутренний video растягивается на весь box плеера. */
+/* Кинотеатр: мягкий кадр под блюром, без плоского чёрного фона. */
+.nnir-theater {
+  isolation: isolate;
+  background: #08070c;
+  color: #fff;
+}
+.nnir-backdrop,
+.nnir-backdrop-shade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.nnir-backdrop { z-index: -2; overflow: hidden; }
+.nnir-backdrop-image {
+  position: absolute;
+  inset: -28px;
+  width: calc(100% + 56px);
+  height: calc(100% + 56px);
+  object-fit: cover;
+  filter: blur(22px) saturate(.82);
+  opacity: .48;
+  transform: scale(1.03);
+}
+.nnir-backdrop-shade {
+  z-index: -1;
+  background: linear-gradient(180deg, rgba(8,7,12,.72), rgba(8,7,12,.80) 40%, rgba(8,7,12,.94));
+}
+.nnir-player-header { border-bottom: 1px solid rgba(255,255,255,.09); background: rgba(8,7,12,.24); backdrop-filter: blur(12px); }
+.nnir-player-scroll { scrollbar-gutter: stable; }
+.nnir-player-content { max-width: 1120px; }
+.nnir-stage-shell { max-width: 960px; }
 media-player.nnir-player {
   aspect-ratio: 16 / 9;
-  width: auto;
+  width: min(100%, 960px, 103.11vh);
   height: auto;
-  max-width: 100%;
-  max-height: 100%;
+  max-width: 960px;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #08070c;
+  box-shadow: 0 18px 70px rgba(0,0,0,.46), 0 0 0 1px rgba(255,255,255,.1);
 }
-
-media-player.nnir-player::part(player-container) {
-  width: 100%;
-  height: 100%;
+media-player.nnir-player::part(player-container) { width: 100%; height: 100%; }
+.nnir-episode-rail, .nnir-chapters > div { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
+.nnir-episode-card {
+  width: clamp(132px, 19vw, 184px);
+  color: rgba(255,255,255,.82);
+  background: rgba(12,11,17,.56);
+  border: 1px solid rgba(255,255,255,.1);
+  backdrop-filter: blur(8px);
+}
+.nnir-episode-card:hover { border-color: rgba(177,76,255,.62); background: rgba(22,18,31,.78); }
+.nnir-episode-card:hover img { transform: scale(1.05); }
+.nnir-episode-card.nnir-episode-active { color: #fff; border-color: #ff4d8d; box-shadow: 0 0 0 1px rgba(255,77,141,.28), 0 6px 24px rgba(255,77,141,.12); }
+.nnir-episode-thumb { aspect-ratio: 16 / 9; background: linear-gradient(135deg,#211b30,#111018); }
+.nnir-episode-thumb img { position: absolute; inset: 0; }
+.nnir-episode-number { color: white; background: rgba(0,0,0,.68); backdrop-filter: blur(6px); }
+@media (max-height: 680px) and (min-width: 700px) {
+  .nnir-player-content { padding-top: 8px; }
+}
+@media (max-width: 639px) {
+  .nnir-player-header { padding-top: max(10px, env(safe-area-inset-top)); }
+  .nnir-stage-shell { margin-inline: -12px; width: calc(100% + 24px); }
+  media-player.nnir-player { width: min(100%, 74.66vh); border-radius: 0; }
+  .nnir-episode-card { width: 142px; }
+  .nnir-backdrop-image { filter: blur(18px) saturate(.8); opacity: .42; }
 }
 
 /* Тонкий скроллбар у списка серий (не портит тёмный фон) */
