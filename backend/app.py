@@ -1647,13 +1647,19 @@ def verify(body: VerifyIn):
     try:
         user_id = "u-" + secrets.token_hex(8)
         color = pick_color(rec["name"])
+        # Первый зарегистрированный становится админом (пока пусто в NNIR_ADMIN_EMAIL) —
+        # так панель /admin сразу доступна владельцу, без ручной правки БД.
+        is_first = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+        admin_flag = 1 if (is_first or (_env.get("NNIR_ADMIN_EMAIL") or "").strip().lower() == email.lower()) else 0
         conn.execute(
-            "INSERT INTO users (id, name, email, password_hash, avatar_color, created_at) VALUES (?,?,?,?,?,?)",
-            (user_id, rec["name"], email, hash_password(rec["password"]), color, now_iso()),
+            "INSERT INTO users (id, name, email, password_hash, avatar_color, is_admin, created_at) VALUES (?,?,?,?,?,?,?)",
+            (user_id, rec["name"], email, hash_password(rec["password"]), color, admin_flag, now_iso()),
         )
         token = new_session(conn, user_id)
         conn.commit()
         user = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if admin_flag:
+            print(f"[admin] {email} назначен администратором (первый пользователь / NNIR_ADMIN_EMAIL)")
     finally:
         conn.close()
     del reg_codes[email]
