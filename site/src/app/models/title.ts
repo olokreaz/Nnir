@@ -44,6 +44,8 @@ export interface TorrentResult {
   date: string;
   magnet: string;
   url: string;
+  /** Какие сезоны заявляет раздача (S01, S01-S05…) — для бейджа в списке. */
+  seasonLabel?: string;
 }
 
 export type Category = Title['category'];

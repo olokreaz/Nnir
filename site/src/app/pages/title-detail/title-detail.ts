@@ -9,6 +9,7 @@ import { CommentsService } from '../../services/comments.service';
 import { WatchHistoryService } from '../../services/watch-history.service';
 import { AuthService } from '../../services/auth.service';
 import { OrdersService, Order } from '../../services/orders.service';
+import { TokenStore } from '../../services/token-store';
 import { TitleCardComponent } from '../../components/title-card/title-card';
 import { Comment } from '../../models/comment';
 import { CATEGORY_LABELS, Title, TorrentResult } from '../../models/title';
@@ -68,6 +69,7 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   private auth = inject(AuthService);
   private http = inject(HttpClient);
   private ordersSvc = inject(OrdersService);
+  private tokens = inject(TokenStore);
 
   ngOnInit(): void {
     this.subs.add(
@@ -343,6 +345,28 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
         },
       }),
     );
+  }
+
+  /** Серия, выбранная в предпросмотре на детальной (по умолчанию — первая). */
+  protected readonly previewEp = signal(1);
+
+  previewEpisode(e: Event): void {
+    const v = (e.target as HTMLSelectElement | null)?.value;
+    const n = v ? Number(v) : 1;
+    this.previewEp.set(Number.isFinite(n) && n > 0 ? n : 1);
+  }
+
+  /** Метка выбранной серии (для кнопки «Смотреть E06»). */
+  previewEpLabel(): string {
+    const f = (this.myOrder()?.files ?? []).find((x) => x.episode === this.previewEp());
+    return f?.label ?? `E${this.previewEp()}`;
+  }
+
+  /** URL превью-кадра готового заказа (?token=… — <img> не умеет Bearer). */
+  previewUrl(o: Order): string | null {
+    if (!o?.preview) return null;
+    const t = this.tokens?.get?.() ?? null;
+    return t ? `/api/stream/${o.id}/preview?token=${encodeURIComponent(t)}` : null;
   }
 
   /** Байты → читаемый размер (для файлов торрента). */

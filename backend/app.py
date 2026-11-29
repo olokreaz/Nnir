@@ -1629,6 +1629,107 @@ def tracker_query_for_title(conn: sqlite3.Connection, title_id: str, title: str 
     return (base if len(base) >= 4 else q), True
 
 
+def _torrent_season(name: str) -> set[int] | None:
+    """Какие сезоны заявляет раздача по имени. None — не указано (может быть
+    любой бокс без маркировки). Варианты написания, встречающиеся на rutor/nyaa:
+    S01, S01-05, [S01], Season 2, Season 2 Part 2, «Сезон 1», «1 сезон»,
+    римские «I/II/III» (Mushoku Tensei III), «S2P1», «S3E12». Возвращает
+    множество номеров сезонов (для диапазона S01-05 — {1..5})."""
+    if not name:
+        return None
+    s = re.sub(r"\(.*?\)", "", name)  # годы в скобках не мешают
+    seasons: set[int] = set()
+    # S01 / S01-05 / S2P1 / S3E12 / [S01]
+    for m in re.finditer(r"(?i)\bS(\d{1,2})(?:-S?(\d{1,2}))?(?:[EРP](\d{1,3}))?\b", s):
+        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+        seasons.update(range(min(a, b), max(a, b) + 1))
+    # Season N / Season N Part N
+    for m in re.finditer(r"(?i)\bSeason\s+(\d{1,2})(?:\s*,?\s*(\d{1,2}))?\b", s):
+        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+        seasons.update(range(min(a, b), max(a, b) + 1))
+    # «Сезон N», «N сезон(а/ов)»
+    for m in re.finditer(r"(?i)(?:Сезон|Season)\s+(\d{1,2})", s):
+        seasons.add(int(m.group(1)))
+    for m in re.finditer(r"(?i)\b(\d{1,2})\s+сезон", s):
+        seasons.add(int(m.group(1)))
+    # Римские номера (Mushoku Tensei III, «Часть IV») — только когда рядом нет
+    # арабских (иначе «Сезон 1 (2019)» ложных римских не ловим).
+    if not seasons:
+        roman = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7,
+                 "VIII": 8, "IX": 9, "X": 10}
+        for word in re.findall(r"\b[IVX]{1,5}\b", s.upper()):
+            if word in roman:
+                seasons.add(roman[word])
+    return seasons or None
+
+
+_ROMAN_NUM = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7,
+              "VIII": 8, "IX": 9, "X": 10}
+
+
+def _title_season(ext_title: dict | None) -> int | None:
+    """Сезон тайтла из Shikimori-имени (external title). «Season 2 Part 2» → 2,
+    «Mushoku Tensei III» → 3; без маркера (первый сезон) → 1."""
+    if not ext_title:
+        return None
+    en = ext_title.get("english") or ""
+    if isinstance(en, list):
+        en = " ".join(en)
+    text = f"{en} {ext_title.get('name') or ''}"
+    if not text.strip():
+        return None
+    m = re.search(r"(?i)\bSeason\s+(\d{1,2})", text)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"\b([IVX]{1,5})\b", text.upper())
+    if m and m.group(1) in _ROMAN_NUM:
+        return _ROMAN_NUM[m.group(1)]
+    # «Season 2» нет, римских нет — вероятно первый сезон (Shikimori его не маркирует).
+    if "Season" in text or re.search(r"\bS\d", text, re.I):
+        return None
+    return 1
+
+
+def _title_season_raw(conn: sqlite3.Connection, title_id: str) -> int | None:
+    """Сезон внешнего тайтла из СЫРОГО Shikimori-json (english/name — их нет
+    в model Title после to_title, поэтому читаем external_titles напрямую)."""
+    if not title_id.startswith("shi"):
+        return None
+    row = conn.execute(
+        "SELECT omdb_json FROM external_titles WHERE imdb_id = ?", (title_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        raw = json.loads(row["omdb_json"])
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return _title_season(raw)
+
+
+def _rank_torrents(items: list[dict], want_season: int | None) -> list[dict]:
+    """Сортировка раздач по сезону тайтла: подходящие (и без указания сезона)
+    выше, чужие сезоны ниже. Дополняет каждую раздачу сезоном-меткой seasonLabel."""
+    def season_key(t: dict) -> tuple:
+        st = _torrent_season(t.get("title") or "")
+        if want_season is None:
+            return (0, -(t.get("seeds") or 0))          # сезон тайтла неизвестен — по сидам
+        if st is None:
+            return (2, -(t.get("seeds") or 0))          # без сезона — может содержать любой
+        if want_season in st:
+            return (0, -(t.get("seeds") or 0))          # сам тайтл-сезон — вперёд
+        return (3, -(t.get("seeds") or 0))              # чужой сезон — вниз
+    ranked = sorted(items, key=season_key)
+    # Подпись сезона для UI (пользователь видит, что выбирает).
+    for t in ranked:
+        st = _torrent_season(t.get("title") or "")
+        if st and not t.get("seasonLabel"):
+            t["seasonLabel"] = ", ".join(f"S{x:02d}" for x in sorted(st))
+    # Чужие сезоны не скрываем полностью — просто уходят вниз; там могут быть
+    # комплекты с перепутанной маркировкой, пользователь сам решит.
+    return ranked
+
+
 def _torrents_cached(conn: sqlite3.Connection, query: str, anime: bool,
                      imdb_id: str = "") -> list[dict]:
     """Раздачи из SQLite-кеша (торрентный кеш 20 мин). Пусто — живого нет,
@@ -1723,7 +1824,10 @@ async def torrents(
                             ex=TORRENT_CACHE_TTL_S)
             except Exception:
                 pass
-    return items
+    # Сортировка по сезону тайтла: раздачи нужного сезона и комплекты без
+    # маркировки — вперёд, чужие сезоны (S3 у первого сезона) — вниз.
+    want_season = _title_season_raw(conn, title_id) if title_id.startswith("shi") else None
+    return _rank_torrents(items, want_season)
 
 
 class TorrentPeekIn(BaseModel):
@@ -1818,6 +1922,9 @@ async def order_torrent(body: OrderIn,
     if not items:
         raise HTTPException(status.HTTP_404_NOT_FOUND,
                             "Нет раздач на трекерах — заказ не создан.")
+    # Раздачи НУЖНОГО сезона тайтла вперёд — автовыбор не возьмёт «S3» для 1-го сезона.
+    want_season = _title_season_raw(conn, title_id) if title_id.startswith("shi") else None
+    items = _rank_torrents(items, want_season)
 
     # Пользователь выбрал конкретную раздачу из списка «Где скачать».
     chosen = body.magnet.strip()
@@ -1843,8 +1950,16 @@ async def order_torrent(body: OrderIn,
         # Выбранная раздача: админ качает сразу, обычный юзер — на одобрение.
         force_pending = not bool(user["is_admin"])
     else:
-        # Автовыбор: раздача с максимальным числом сидов (быстрее качается).
-        best = max(items, key=lambda t: t.get("seeds", 0))
+        # Автовыбор: раздача с максимальным числом сидов (быстрее качается),
+        # но среди ПОДХОДЯЩИХ по сезону (нужный сезон или комплект без метки) —
+        # чтобы для 1-го сезона не взять «S3» с большими сидами.
+        def _season_ok(t: dict) -> bool:
+            if want_season is None:
+                return True
+            st = _torrent_season(t.get("title") or "")
+            return st is None or want_season in st
+        ok_items = [t for t in items if _season_ok(t)] or items
+        best = max(ok_items, key=lambda t: t.get("seeds", 0))
         # Без выбора пользователя: только тяжёлые (>50 ГБ) ждут одобрения.
         # Админ не ждёт даже тяжёлые — он сам себе разрешение.
         force_pending = bool(user["is_admin"]) is False and best.get("sizeBytes", 0) >= DLMOD.HEAVY_SIZE_BYTES
@@ -1965,14 +2080,15 @@ async def admin_upload(archive: UploadFile = File(...),
 
 
 @app.get("/api/stream/{order_id}")
-def stream_order(order_id: str, episode: int | None = Query(default=None, ge=1),
+def stream_order(order_id: str, episode: int | None = Query(default=None, ge=0),
                  conn: sqlite3.Connection = Depends(get_db),
                  user: sqlite3.Row = Depends(stream_auth)):
     """Видео-файл заказа с поддержкой Range (HTML5-видео ищет по файлу).
     Авторизация — ?token=… (в <video src> нельзя приложить Bearer-заголовок),
     поэтому токен передаётся query-параметром. Range запрашивает сам браузер.
-    Для сериала: ?episode=N выбирает конкретную серию из files_json (иначе —
-    первая). Отметка просмотра — см. POST /api/watch (эпизод/позиция)."""
+    Для сериала: ?episode=N выбирает конкретную серию из files_json; 0 или
+    отсутствует — первая серия (фронт шлёт episode=0 как «первая»).
+    Отметка просмотра — см. POST /api/watch (эпизод/позиция)."""
     info = DLMOD.order_info(conn, order_id)
     if info is None or info["user_id"] != user["id"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
@@ -1980,15 +2096,26 @@ def stream_order(order_id: str, episode: int | None = Query(default=None, ge=1),
         raise HTTPException(status.HTTP_409_CONFLICT, "Файл ещё не готов")
     path = Path(info["filePath"])
     # ?episode=N — серия из files (пути сохранены rel в files_json при готовности).
-    if episode is not None:
-        for f in info.get("files", []):
-            if f.get("episode") == episode and f.get("rel"):
-                cand = DLMOD.STREAMS_DIR / f["rel"]
-                if cand.exists():
-                    path = cand
-                    break
+    # episode=0/None = первая (filePath по умолчанию); >0 ищем среди files.
+    if episode:
+        matches = [f for f in info.get("files", [])
+                   if f.get("episode") == episode and f.get("rel")]
+        for f in matches:
+            cand = DLMOD.STREAMS_DIR / f["rel"]
+            if cand.exists():
+                path = cand
+                break
         else:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Серия не найдена")
+            # Дубли эпизодов (несколько файлов одной серии) — возьмём первый
+            # существующий среди совпавших номеров; иначе честный 404.
+            for f in info.get("files", []):
+                if f.get("episode") == episode and f.get("rel"):
+                    cand = DLMOD.STREAMS_DIR / f["rel"]
+                    if cand.exists():
+                        path = cand
+                        break
+            else:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Серия не найдена")
     if not path.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл пропал с диска")
     # Content-Type по реальному расширению: mkv ≠ mp4, браузер откажется

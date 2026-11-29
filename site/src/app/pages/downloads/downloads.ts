@@ -37,13 +37,18 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   private readonly subs = new Subscription();
   private lastSaved = 0; // защита от частых записей при движении ползунка
   private playAfterLoad: string | null = null; // автозапуск по ?play=<orderId>
+  private playAfterEpisode: number | null = null; // и ?ep=<N> — нужная серия
   private resumeVideoUrl = ''; // отложенный src, когда показываем оверлей продолжения
 
   ngOnInit(): void {
-    // «▶ Смотреть» со страницы тайтла ведёт сюда с ?play=<id> — открыть сразу.
+    // «▶ Смотреть» со страницы тайтла ведёт сюда с ?play=<id>&ep=<N> — открыть сразу.
     this.subs.add(
       this.route.queryParamMap.subscribe((q) => {
         this.playAfterLoad = q.get('play');
+        // Нужная серия для автозапуска (?ep=N с детальной).
+        const epRaw = q.get('ep');
+        const epN = epRaw ? Number(epRaw) : NaN;
+        this.playAfterEpisode = Number.isFinite(epN) && epN > 0 ? epN : null;
         if (this.playAfterLoad && this.orders().length) this.tryAutoPlay();
       }),
     );
@@ -93,15 +98,18 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     if (!o || o.status !== 'ready') return;
     this.videoError.set('');
     this.playing.set(o);
+    // Если пришли со страницы тайтла с ?ep=N — открыть сразу эту серию.
+    const forcedEp = this.playAfterEpisode;
+    this.playAfterEpisode = null;
     const saved = this.watch.snapshot().find((w) => w.titleId === o.titleId);
     // Восстановить серию (для сериалов); 0 — первая из files.
-    this.curEp.set(saved?.episode ?? 0);
+    this.curEp.set(forcedEp ?? saved?.episode ?? 0);
     this.resumePos.set(saved?.position ?? 0);
     this.resumePrompt.set(null);
     const url = this.streamFor(o, this.curEp());
     // Позиция «смотрено» есть и не в самом конце (последние 5с = досмотрен) —
     // предложить продолжить, иначе сразу играть с начала.
-    if (this.resumePos() > 3 && saved!.duration && this.resumePos() < saved!.duration - 5) {
+    if (forcedEp === null && this.resumePos() > 3 && saved!.duration && this.resumePos() < saved!.duration - 5) {
       this.resumePrompt.set(this.resumePos());
       this.resumeVideoUrl = url;
     } else {

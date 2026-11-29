@@ -534,8 +534,9 @@ _EP_RE = re.compile(r"""(?ix)
     | # 1x05 / 5x10 (номер сезона x серия)
     (?P<sx>\d{1,2})\s*x\s*\.?\s*(?P<e2x>\d{1,4})
     | # 05 / 05.5 из [..] (..), «..», - .., .. название, или начало без тэга
-    # (не префикс «1x»/«1e»/год-с-точкой — иначе ловим единицу из «1x05»)
-    (?:\[|\]|\(|\)|«|»| - | |_|\b|^)\s*(?P<e3>\d{1,4}(?:\.5)?)\s*(?!\d|[\d.]*\.\d|[eEixp])
+    # (не префикс «1x»/«1e»/год-с-точкой — иначе ловим единицу из «1x05»;
+    #  и не после s/S — иначе «S1 - 06» даст серию 1 вместо 06)
+    (?<![0-9sS])(?:\[|\]|\(|\)|«|»| - | |_|\b|^)\s*(?P<e3>\d{1,4}(?:\.5)?)\s*(?!\d|[\d.]*\.\d|[eEixp])
     | # episode/эпизод/серия N
     (?:ep(?:isode)?|серия|эпизод|ep\.?)\s*\D{0,2}(?P<e4>\d{1,4})
 """)
@@ -690,14 +691,39 @@ def all_orders(db: sqlite3.Connection) -> list[dict]:
 
 def order_info(db, order_id: str) -> dict | None:
     row = db.execute("SELECT * FROM downloads WHERE id = ?", (order_id,)).fetchone()
-    return _order_dict(row) if row else None
+    return _order_dict_fixed(db, row) if row else None
 
 
 def orders_for_user(db, user_id: str) -> list[dict]:
     rows = db.execute(
         "SELECT * FROM downloads WHERE user_id = ? ORDER BY created_at DESC", (user_id,)
     ).fetchall()
-    return [_order_dict(r) for r in rows]
+    return [_order_dict_fixed(db, r) for r in rows]
+
+
+def _order_dict_fixed(db: sqlite3.Connection | None, row: sqlite3.Row) -> dict:
+    """_order_dict + ленивая миграция битых серий (единый путь для list и info)."""
+    d = _order_dict(row)
+    files = d.get("files") or []
+    if len(files) > 1 and len({f.get("episode") for f in files}) == 1:
+        try:
+            paths = [STREAMS_DIR / f["rel"] for f in files if f.get("rel")]
+            if len(paths) > 1 and all(p.exists() for p in paths):
+                fixed = detect_episodes(paths)
+                if len({x["episode"] for x in fixed}) > 1:
+                    d["files"] = [
+                        {"name": x["name"], "size": x["size"],
+                         "rel": Path(x["path"]).relative_to(STREAMS_DIR).as_posix(),
+                         "season": x["season"], "episode": x["episode"], "label": x["label"]}
+                        for x in fixed
+                    ]
+                    if db is not None:
+                        db.execute("UPDATE downloads SET files_json=? WHERE id=?",
+                                   (json.dumps(d["files"], ensure_ascii=False), d["id"]))
+                        db.commit()
+        except Exception:
+            pass  # не смогли пересчитать — оставляем как есть
+    return d
 
 
 def _order_dict(row: sqlite3.Row) -> dict:
