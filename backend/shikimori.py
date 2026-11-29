@@ -33,8 +33,10 @@ def _http(url: str) -> dict | list | None:
         return None
 
 
-def search_sync(query: str, limit: int = 5) -> list[dict]:
-    """Поиск аниме по названию (понимает и русские, и японские, и латиницу)."""
+def search_sync(query: str, limit: int = 12) -> list[dict]:
+    """Поиск аниме по названию (понимает и русские, и японские, и латиницу).
+    limit=12: чтобы сериал с несколькими сезонами/частями попадал в выдачу
+    целиком («Реинкарнация безработного» = 3 сезона × 2 части + спешелы — 8 штук)."""
     url = f"{SHIKIMORI_API}/animes?search={urllib.parse.quote(query)}&limit={limit}"
     data = _http(url)
     return data if isinstance(data, list) else []

@@ -1081,19 +1081,24 @@ async def search_shikimori_with_cache(conn: sqlite3.Connection, query: str) -> l
     titles: list[dict] = []
     if raw:
         # Полные данные (описание, жанры) и постеры качаем ПАРАЛЛЕЛЬНО —
-        # иначе первый поиск аниме висит по 20+ секунд (5 тайтлов × 2 запроса).
+        # иначе первый поиск аниме висит по 20+ секунд (12 тайтлов × 2 запроса).
+        # Семафор 3: Shikimori вежлив к 5 rps, 24 запроса разом дадут 429.
+        _gate = asyncio.Semaphore(3)
+
         async def enrich(anime: dict) -> tuple[dict, str] | None:
             sid = anime.get("id")
             if not sid:
                 return None
             try:
-                full = await asyncio.to_thread(SHIKI.title_sync, int(sid)) or anime
+                async with _gate:
+                    full = await asyncio.to_thread(SHIKI.title_sync, int(sid)) or anime
             except (TypeError, ValueError):
                 full = anime
             poster = ""
             poster_url = SHIKI._poster_url(full)
             if poster_url.startswith("http"):
-                poster = await _download_poster(poster_url, f"shi{sid}")
+                async with _gate:
+                    poster = await _download_poster(poster_url, f"shi{sid}")
             return full, poster
 
         enriched = await asyncio.gather(*(enrich(a) for a in raw))
