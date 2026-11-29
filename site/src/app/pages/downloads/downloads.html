@@ -75,10 +75,12 @@
                 Смотреть
               </button>
             }
-            <button (click)="cancel(o)"
-                    class="px-3 py-1.5 rounded-full bg-surface2 text-mute border border-border text-xs hover:text-rose-400 transition cursor-pointer">
-              Удалить
-            </button>
+            @if (o.status === 'pending_approval' || o.status === 'rejected') {
+              <button (click)="cancel(o)"
+                      class="px-3 py-1.5 rounded-full bg-surface2 text-mute border border-border text-xs hover:text-rose-400 transition cursor-pointer">
+                Отменить
+              </button>
+            }
           </div>
         </div>
       }

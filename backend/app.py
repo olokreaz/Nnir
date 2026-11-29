@@ -1262,6 +1262,16 @@ def startup() -> None:
 
     # Торрент-движок: постоянный aria2-демон (JSON-RPC, только localhost) + воркер очереди.
     DLMOD.STREAMS_DIR.mkdir(parents=True, exist_ok=True)
+    # DNS-блокировка трекеров: системный резолвер контейнера режет rutor/трекеры,
+    # прямой UDP 53 к 8.8.8.8/1.1.1.1 работает. Прописываем резолвер в контейнер,
+    # чтобы aria2 мог резолвить трекеры magnet-ссылок.
+    try:
+        Path("/etc/resolv.conf").write_text(
+            "nameserver 8.8.8.8\nnameserver 1.1.1.1\n", encoding="utf-8"
+        )
+        print("[torrent] DNS-резолвер контейнера переключён на 8.8.8.8/1.1.1.1")
+    except Exception as e:
+        print(f"[torrent] не удалось переключить DNS: {e}")
     try:
         subprocess.Popen(
             ["aria2c", "--enable-rpc", "--rpc-listen-all=false", "--rpc-listen-port=6801",
@@ -1538,9 +1548,12 @@ async def order_torrent(body: OrderIn,
 def cancel_order(order_id: str,
                  conn: sqlite3.Connection = Depends(get_db),
                  user: sqlite3.Row = Depends(auth_required)):
-    """Отменить свой заказ (удалить). Воркер пропустит unqueued."""
-    if not DLMOD.delete_order(conn, order_id, user["id"]):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
+    """Отменить СВОЙ заказ. Можно только неподтверждённый/отклонённый
+    (pending/rejected): одобренные загрузки пользователь лишь смотрит,
+    удаляет их админ."""
+    ok, err = DLMOD.delete_order(conn, order_id, user["id"])
+    if not ok:
+        raise HTTPException(status.HTTP_403_FORBIDDEN if err.startswith("Заказ уже") else status.HTTP_404_NOT_FOUND, err)
     return {"deleted": True}
 
 
@@ -1611,9 +1624,9 @@ def stream_order(order_id: str, conn: sqlite3.Connection = Depends(get_db),
     info = DLMOD.order_info(conn, order_id)
     if info is None or info["user_id"] != user["id"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
-    if info["status"] != DLMOD.READY or not info["file_path"]:
+    if info["status"] != DLMOD.READY or not info.get("filePath"):
         raise HTTPException(status.HTTP_409_CONFLICT, "Файл ещё не готов")
-    path = Path(info["file_path"])
+    path = Path(info["filePath"])
     if not path.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл пропал с диска")
     return FileResponse(path, media_type="video/mp4")

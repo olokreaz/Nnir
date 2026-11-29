@@ -14,5 +14,7 @@ COPY backend/downloader.py ./
 COPY site/public/catalog.json ./catalog.json
 # БД живёт в /srv/data (volume), задано через NNIR_DB в compose.
 ENV NNIR_DB=/srv/data/data.db
+# print() в контейнере — без буферизации, иначе логи воркера не видны.
+ENV PYTHONUNBUFFERED=1
 EXPOSE 8000
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]

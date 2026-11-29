@@ -20,6 +20,7 @@ import os
 import secrets
 import shutil
 import sqlite3
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,8 @@ ERROR = "error"
 PENDING = "pending_approval"
 # Порог «тяжёлый торрент» — большие копии (сериалы целиком, ремастеринг).
 HEAVY_SIZE_BYTES = 50 * 1024**3   # 50 ГБ
+# Мёртвая раздача: сколько секунд сидим без роста данных, прежде чем отменить.
+STALL_LIMIT_S = 90
 
 ORDER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS downloads (
@@ -95,6 +98,17 @@ def rpc_add_magnet(magnet: str, dir_path: str, gid_extra: str) -> str:
         "max-connection-per-server": "16",
         "split": "16",
         "file-allocation": "none",
+        # Трекеры из magnet у rutor-раздач часто мёртвые/локальные — добавляем
+        # живые публичные, чтобы метаданные и куски реально находились.
+        "bt-tracker": ",".join([
+            "udp://tracker.opentrackr.org:1337/announce",
+            "udp://open.stealth.si:80/announce",
+            "udp://tracker.torrent.eu.org:451/announce",
+            "udp://tracker.openbittorrent.com:6969/announce",
+            "udp://open.dstud.io:6969/announce",
+            "udp://tracker.dler.org:6969/announce",
+            "https://tracker.moeblog.cn:443/announce",
+        ]),
     }
     result = _rpc("aria2.addUri", [[magnet], opts])
     return result  # gid
@@ -159,6 +173,10 @@ class DownloadWorker:
             conn.close()
 
     async def _run(self) -> None:
+        # Восстановление после рестарта: загрузки в статусе downloading не имеют
+        # живого gid в aria2 (демон умер вместе с контейнером) — возвращаем их
+        # в очередь, чтобы воркер перезапустил скачивание. Не-queued не трогаем.
+        self._requeue_stale()
         while True:
             try:
                 order = self._next_queued()
@@ -170,6 +188,29 @@ class DownloadWorker:
                 return
             except Exception:
                 await asyncio.sleep(2)
+
+    def _requeue_stale(self) -> None:
+        """downloading-заказы без живого aria2-процесса → снова в очередь.
+        Воркер и aria2-демон живут в одном контейнере: если воркер стартует,
+        aria2 только что поднялся заново и не помнит gid — все downloading сироты."""
+        conn = open_db(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT id FROM downloads WHERE status = ?", (DOWNLOADING,)
+            ).fetchall()
+            now = _now_iso()
+            for r in rows:
+                conn.execute(
+                    "UPDATE downloads SET status = ?, progress = 0, updated_at = ? WHERE id = ?",
+                    (QUEUED, now, r["id"]),
+                )
+            conn.commit()
+            if rows:
+                print(f"[torrent] в очередь возвращено застрявших загрузок: {len(rows)}")
+        except Exception:
+            pass
+        finally:
+            conn.close()
 
     async def _process(self, order: dict) -> None:
         oid = order["id"]
@@ -187,23 +228,72 @@ class DownloadWorker:
             self._set(oid, ERROR, error=f"aria2 недоступен: {e}")
             return
 
-        # Мониторим, пока активен.
+        # Мониторим, пока активен. Мёртвая раздача (0 сидов) висит вечно на
+        # метаданных: если прогресс не растёт STALL_LIMIT секунд — отменяем.
         last_prog = -1.0
+        stall_since = None
+        final_status = None
         while True:
             try:
                 st = await asyncio.to_thread(rpc_tell_status, gid)
             except Exception:
                 st = {}
             status = st.get("status")
-            if status in {"complete", "error", "removed"}:
-                break
+            if status in {"complete", "removed"}:
+                # aria2 завершает МЕТАДАННЫ magnet'а отдельным «complete» (100KB),
+                # пока данные ещё качаются другим gid. Требуем: ни одного .aria2
+                # хвоста в каталоге — иначе это финал метаданных, а не файла.
+                tails = list(work.rglob("*.aria2"))
+                if not tails:
+                    final_status = status
+                    print(f"[torrent] {oid}: финал -> {status}, хвосты отсутствуют")
+                    break
+                # переключаемся на активную загрузку этого каталога (файл данных)
+                print(f"[torrent] {oid}: complete метаданных, хвост {len(tails)} — ищем активный gid")
+                live = rpc_tell_active_gids()
+                nxt = None
+                for lg in live:
+                    st2 = rpc_tell_status(lg)
+                    if st2.get("dir", "").endswith(oid):
+                        nxt = lg
+                        break
+                if nxt and nxt != gid:
+                    gid = nxt
+                    continue
+            if status == "error":
+                # aria2 ругается и на временные сбои (трекер/пиры) — файл при этом
+                # может быть недокачан. Считаем финалом только если контрольный
+                # файл .aria2 уже исчез (качали до конца) — иначе ждём ещё.
+                if not list(work.rglob("*.aria2")):
+                    final_status = "error"
+                    print(f"[torrent] {oid}: aria2 error, .aria2 нет -> error: {st.get('errorMessage','')[:60]}")
+                    break
             total = int(st.get("totalLength") or 0)
             done = int(st.get("completedLength") or 0)
             prog = (done / total) if total else 0.0
             if prog != last_prog:
                 last_prog = prog
+                stall_since = None
+                print(f"[torrent] {oid}: {status} {done}/{total} ({prog*100:.0f}%)")
                 self._set(oid, DOWNLOADING, progress=prog)
+            else:
+                if stall_since is None:
+                    stall_since = time.monotonic()
+                if time.monotonic() - stall_since > STALL_LIMIT_S:
+                    rpc_remove(gid)
+                    self._set(oid, ERROR,
+                              error="Раздача без сидов или недоступна — данных нет. "
+                                    "Выберите другую раздачу или подождите и повторите.",
+                              progress=0.0)
+                    return
             await asyncio.sleep(2)
+
+        if final_status != "complete":
+            # aria2 сам пометил ошибку (не временную) — файл недокачан/отсутствует.
+            err = (st.get("errorMessage") or "aria2 пометил загрузку ошибкой")[:180]
+            rpc_remove(gid)
+            self._set(oid, ERROR, error=f"aria2: {err}", progress=0.0)
+            return
 
         files = sorted(p for p in work.glob("**/*") if p.is_file())
         target = self._pick_media_file(files)
@@ -359,19 +449,26 @@ def _order_dict(row: sqlite3.Row) -> dict:
     return d
 
 
-def delete_order(db, order_id: str, user_id: str) -> bool:
+def delete_order(db, order_id: str, user_id: str) -> tuple[bool, str]:
+    """Пользователь удаляет СВОЙ заказ.
+    Разрешено только пока он НЕ одобрен (pending) или отклонён (rejected):
+    одобренные (queued/downloading/ready) пользователь лишь смотрит —
+    удалить их может только админ.
+    Возвращает (ok, error_text)."""
     row = db.execute(
         "SELECT * FROM downloads WHERE id = ? AND user_id = ?", (order_id, user_id)
     ).fetchone()
     if not row:
-        return False
+        return False, "Заказ не найден."
+    if row["status"] not in (PENDING, "rejected"):
+        return False, "Заказ уже одобрен админом — удалить может только админ."
     db.execute("DELETE FROM downloads WHERE id = ?", (order_id,))
     db.commit()
     # Свои файлы пользователь тоже удаляет (они его, иначе остаются сиротами).
     work = STREAMS_DIR / order_id
     if work.exists():
         shutil.rmtree(work, ignore_errors=True)
-    return True
+    return True, ""
 
 
 def admin_delete_order(db: sqlite3.Connection, order_id: str) -> bool:
