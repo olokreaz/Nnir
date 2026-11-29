@@ -491,6 +491,39 @@ def _fuzzy_match(query_token: str, field_tokens: set[str]) -> bool:
     return False
 
 
+# Частые опечатки: клавиатурный промах даёт лишнюю букву, удвоенную согласную
+# («безработнный» → «безработный», «тетраддь» → «тетрадь») или «ъ/ь» вместо гласной.
+_TYPO_SUBS = {
+    "бб": "б", "вв": "в", "гг": "г", "дд": "д", "жж": "ж", "зз": "з",
+    "кк": "к", "лл": "л", "мм": "м", "нн": "н", "пп": "п", "рр": "р",
+    "сс": "с", "тт": "т", "фф": "ф", "хх": "х", "цц": "ц", "чч": "ч",
+    "шш": "ш", "щщ": "щ", "ъь": "",
+    "аа": "а", "ее": "е", "ии": "и", "оо": "о", "уу": "у", "ыы": "ы", "ээ": "э",
+}
+
+
+def _correct_typos(query: str) -> list[str]:
+    """Возможные исправления запроса с опечатками (по убыванию правдоподобия).
+    Сжимает повторяющиеся буквы: «безработнный»→«безработный», «тетраддь»→«тетрадь».
+    Возвращает список кандидатов без исходного запроса (исходник — у самого вызывающего).
+    """
+    q = query.strip().lower()
+    if len(q) < 3:
+        return []
+    # Кандидат 1 — самый вероятный: сжать любую повторяющуюся пару.
+    fixed = q
+    for pair, repl in _TYPO_SUBS.items():
+        fixed = fixed.replace(pair, repl)
+    cands = []
+    if fixed != q:
+        cands.append(fixed)
+    # Кандидат 2 — убрать одну любую повторяющуюся букву (если пар было несколько).
+    dedup = re.sub(r"(.)\1+", r"\1", q)
+    if dedup != q and dedup != fixed:
+        cands.append(dedup)
+    return cands
+
+
 def search_titles(rows: list[dict], query: str) -> list[dict]:
     """Ищет тайтлы по запросу, возвращает с сортировкой по релевантности."""
     q = query.strip().lower()
@@ -1468,30 +1501,60 @@ async def omdb_refresh():
     return {"started": True, "note": "обогащение идёт в фоне — статус в omdb_cache"}
 
 
+def _external_title_models(conn: sqlite3.Connection) -> list[dict]:
+    """Все внешние тайтлы (OMDB + Shikimori) в виде моделей Title — для включения
+    в корпус нечёткого поиска. Чтобы «безработнный» совпал с уже кешированным
+    «Реинкарнация безработного», а не уходил пустым в живую внешнюю сеть."""
+    models: list[dict] = []
+    for row in conn.execute("SELECT imdb_id, omdb_json, poster_local FROM external_titles").fetchall():
+        try:
+            omdb = json.loads(row["omdb_json"])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if row["imdb_id"].startswith("shi"):
+            models.append(SHIKI.to_title(omdb, row["poster_local"] or ""))
+        else:
+            models.append(external_to_title(omdb, row["poster_local"] or ""))
+    return models
+
+
 @app.get("/api/search")
 async def search(q: str = "", conn: sqlite3.Connection = Depends(get_db)):
     """Полноценный поиск: морфология (рус/англ), транслитерация, синонимы,
-    все текстовые поля каталога + внешний поиск по OMDB (с кешем 25 мин):
-    если локальный каталог не дал результатов — запрос уходит в OMDB,
-    результаты сохраняются в БД (external_titles) и отдаются пользователю.
-    Без q возвращает весь каталог (совместимо с CatalogService)."""
+    опечатки + все текстовые поля каталога и уже найденных внешних тайтлов.
+    Если «своё» ничего не нашло — запрос уходит в OMDB и Shikimori (с кешем),
+    результаты сохраняются в БД (external_titles). Без q возвращает каталог."""
     rows = conn.execute("SELECT * FROM titles").fetchall()
     titles = [title_row_to_dict(r, conn) for r in rows]
-    local = search_titles(titles, q)
+    # Внешние (OMDB/Shikimori) тайтлы, что уже были найдены ранее, тоже участвуют
+    # в поиске — это даёт совпадение по опечаткам и русским названиям без сети.
+    local = search_titles(titles + _external_title_models(conn), q)
 
-    # Внешний поиск (OMDB) — только если каталог НЕ дал результатов:
-    # когда локально уже что-то нашлось, внешние (в т.ч. транслитные) дубли не нужны.
-    if q.strip() and OMDB_KEY and not local:
-        # Внешний поиск: ищем в OMDB и кешируем результат в БД (+Redis).
-        external = await search_omdb_with_cache(conn, q.strip()[:100])
-        known = {t["id"] for t in local}
-        local.extend(t for t in external if t["id"] not in known)
-        # Аниме-запросы OMDB часто не знает (нет русских названий/постеров) —
-        # добираем по Shikimori, если OMDB ничего не дал.
-        if not external:
-            shiki = await search_shikimori_with_cache(conn, q.strip()[:100])
-            known = {t["id"] for t in local}
-            local.extend(t for t in shiki if t["id"] not in known)
+    q0 = q.strip()
+    # Внешний поиск (OMDB + Shikimori) — только если «своё» не дало результатов.
+    if q0 and OMDB_KEY and not local:
+        searched: list[str] = []
+        # Пробуем исходный запрос и, если это опечатка (двойные буквы),
+        # его исправленные варианты — внешние базы тоже не понимают опечатки.
+        queries = [q0[:100]] + [c[:100] for c in _correct_typos(q0) if c not in searched]
+        seen_ids: set[str] = set()
+        for attempt in queries:
+            if attempt in searched:
+                continue
+            searched.append(attempt)
+            external = await search_omdb_with_cache(conn, attempt)
+            for t in external:
+                if t["id"] not in seen_ids:
+                    seen_ids.add(t["id"])
+                    local.append(t)
+            if not external:
+                shiki = await search_shikimori_with_cache(conn, attempt)
+                for t in shiki:
+                    if t["id"] not in seen_ids:
+                        seen_ids.add(t["id"])
+                        local.append(t)
+            if seen_ids:
+                break  # нашли — исправленных вариантов больше не нужно
     return local
 
 

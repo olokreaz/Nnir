@@ -34,6 +34,9 @@ export class App implements OnInit, OnDestroy {
     const q = input.value.trim();
     if (!q) return;
     this.router.navigate(['/search'], { queryParams: { q } });
+    // Поле в шапке — только средство ввода; после отправки очищаем,
+    // чтобы не путать со следующей навигацией.
+    input.value = '';
   }
 
   /** Ctrl+K — фокус на строку поиска. */

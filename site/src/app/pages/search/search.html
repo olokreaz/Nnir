@@ -1,23 +1,7 @@
-<!-- Поиск -->
+<!-- Результаты поиска. Запрос приходит из строки поиска в шапке (?q=) -->
 <section class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
   <h1 class="text-2xl sm:text-3xl font-extrabold">Поиск</h1>
-
-  <!-- Реактивный ввод: результаты появляются по мере набора (без Enter) -->
-  <div class="mt-5 flex items-center w-full max-w-xl bg-surface border border-border rounded-full px-4 focus-within:border-neon-violet/60 transition">
-    <svg class="w-4 h-4 text-mute shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-      <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 10a7 7 0 11-14 0 7 7 0 0114 0z" />
-    </svg>
-    <input type="search" [value]="query()" (input)="onInput($event)" autofocus
-           placeholder="Фильмы, сериалы, аниме, жанры…"
-           class="flex-1 bg-transparent px-3 py-2.5 text-sm text-pastel placeholder:text-mute focus:outline-none" />
-    @if (query()) {
-      <button type="button" (click)="clear()"
-              class="shrink-0 w-6 h-6 rounded-full bg-surface2 flex items-center justify-center text-mute hover:text-pastel transition" aria-label="Очистить">
-        <span class="text-xs">✕</span>
-      </button>
-    }
-  </div>
-  <p class="mt-2 text-xs text-mute">Результаты обновляются при вводе — от 2 символов.</p>
+  <p class="mt-1 text-xs text-mute">Введите запрос в строке поиска вверху (Ctrl+K) или откройте ссылку с ?q=…</p>
 
   @if (searching()) {
     <div class="mt-8">
@@ -44,15 +28,15 @@
       <div class="mt-12 text-center">
         <p class="text-4xl">🔍</p>
         <p class="mt-3 text-lg font-semibold">Ничего не найдено</p>
-        <p class="mt-1 text-sm text-mute">Попробуйте другое название, жанр или год.</p>
+        <p class="mt-1 text-sm text-mute">Проверьте, нет ли опечатки — мы ищем с учётом ошибок набора.</p>
         <a routerLink="/" class="inline-block mt-6 px-6 py-3 rounded-full font-semibold bg-neon-rose text-white hover:opacity-90 transition">Смотреть каталог</a>
       </div>
     }
   } @else {
     <div class="mt-12 text-center text-mute">
       <p class="text-4xl">🔎</p>
-      <p class="mt-3">Ищите по названию, жанру, тегам, актёрам — на русском или английском.
-        Учитываются формы слов («инженер» = «инженерами») и синонимы («смешной» = «комедия»).</p>
+      <p class="mt-3">Начните поиск — введите название в строке вверху.
+        Учитываем опечатки, формы слов («инженер» = «инженерами») и синонимы («смешной» = «комедия»).</p>
     </div>
   }
 </section>
