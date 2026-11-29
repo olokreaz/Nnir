@@ -123,19 +123,16 @@ export class CatalogService {
   }
 
   /** Полноценный поиск: выполняется на бэкенде (морфология, транслитерация,
-   * синонимы, теги/актёры/описания). Пустой запрос — пустой результат. */
+   * синонимы, теги/актёры/описания, внешние OMDB/Shikimori). Пустой запрос — 
+   * пустой результат. БЕЗ startWith: мгновенный локальный эмит заставлял
+   * searching гаснуть на пустом списке до прихода серверного ответа
+   * (внешние базы идут 10+ секунд) — пользователь видел «ничего не найдено»
+   * вместо лоадера. */
   search(query: string): Observable<Title[]> {
     const q = query.trim();
     if (!q) return of([]);
     return this.http.get<Title[]>('/api/search', { params: { q } }).pipe(
       catchError(() => of([])),
-      // Первый эмит — из кеша, чтобы интерфейс не мигал, дальше — серверный результат.
-      startWith(this.catalog$.getValue().filter((t) => {
-        const y = String(t.year);
-        const lq = q.toLowerCase();
-        return t.title.toLowerCase().includes(lq) || t.genre.toLowerCase().includes(lq) || y.includes(lq);
-      })),
-      distinctUntilChanged(),
     );
   }
 }

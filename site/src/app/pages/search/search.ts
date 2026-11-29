@@ -73,10 +73,16 @@ export class SearchComponent implements OnInit, OnDestroy {
     this.subs.add(
       this.catalog.search(q).subscribe({
         next: (results) => {
+          // Гонка: внешние источники (OMDB/Shikimori) медленные — если за время
+          // запроса пользователь ввёл новый запрос, старый ответ не показываем.
+          if (q !== this.query()) return;
           this.results.set(results);
           this.searching.set(false);
         },
-        error: () => this.searching.set(false),
+        error: () => {
+          if (q !== this.query()) return;
+          this.searching.set(false);
+        },
       }),
     );
   }

@@ -20,10 +20,16 @@
   <p class="mt-2 text-xs text-mute">Результаты обновляются при вводе — от 2 символов.</p>
 
   @if (searching()) {
-    <div class="mt-8 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-      @for (card of [1, 2, 3, 4, 5]; track card) {
-        <div class="aspect-[2/3] rounded-xl bg-surface animate-pulse"></div>
-      }
+    <div class="mt-8">
+      <div class="flex items-center gap-3 text-mute text-sm">
+        <span class="inline-block w-4 h-4 border-2 border-neon-violet/40 border-t-neon-violet rounded-full animate-spin"></span>
+        Ищем по запросу «{{ query() }}» — проверяем каталог и внешние базы (OMDB, аниме)…
+      </div>
+      <div class="mt-6 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+        @for (card of [1, 2, 3, 4, 5]; track card) {
+          <div class="aspect-[2/3] rounded-xl bg-surface animate-pulse"></div>
+        }
+      </div>
     </div>
   } @else if (query()) {
     <p class="mt-6 text-sm text-mute">По запросу «{{ query() }}» найдено: {{ results().length }}</p>
