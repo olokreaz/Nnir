@@ -367,6 +367,10 @@ def delete_order(db, order_id: str, user_id: str) -> bool:
         return False
     db.execute("DELETE FROM downloads WHERE id = ?", (order_id,))
     db.commit()
+    # Свои файлы пользователь тоже удаляет (они его, иначе остаются сиротами).
+    work = STREAMS_DIR / order_id
+    if work.exists():
+        shutil.rmtree(work, ignore_errors=True)
     return True
 
 

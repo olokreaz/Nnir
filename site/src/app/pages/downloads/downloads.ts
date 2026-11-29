@@ -66,6 +66,7 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   }
 
   cancel(o: Order): void {
+    if (!confirm(`Удалить заказ «${o.title || o.titleId}» и скачанные файлы?`)) return;
     this.subs.add(this.ordersSvc.cancel(o.id).subscribe(() => this.refresh()));
   }
 
