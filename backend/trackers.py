@@ -300,8 +300,10 @@ def search_eztv_by_imdb(imdb_id: str) -> list[dict]:
 #  Общий поиск по всем трекерам
 # --------------------------------------------------------------------------- #
 
-async def search_all_trackers(query: str, imdb_id: str = "") -> list[dict]:
+async def search_all_trackers(query: str, imdb_id: str = "", anime: bool = False) -> list[dict]:
     """Параллельный опрос всех адаптеров. Сбои трекеров не роняют остальные.
+    anime=True — всегда опрашиваем nyaa (аниме-раздачи идут по латинице:
+    «Mushoku Tensei», а не русскому «Реинкарнация безработного»).
     Результаты сортируются по количеству сидов, дубликаты magnet убираются."""
     import asyncio
 
@@ -312,8 +314,10 @@ async def search_all_trackers(query: str, imdb_id: str = "") -> list[dict]:
             return []
 
     batch = [run(search_rutor, query), run(search_tpb, query)]
-    if re.search(r"[\u0400-\u04ff]", query):
-        batch.append(run(search_nyaa, query))  # кириллица в аниме-раздачах редка, но вдруг
+    has_cyr = bool(re.search(r"[\u0400-\u04ff]", query))
+    if anime or has_cyr:
+        # nyaa ищет по латинице; для аниме всегда, для кириллицы — на всякий случай.
+        batch.append(run(search_nyaa, query))
     if imdb_id:
         batch.append(run(search_eztv_by_imdb, imdb_id))
 

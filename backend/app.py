@@ -1618,12 +1618,36 @@ async def torrents(
     """Раздачи по запросу (или по тайтлу каталога, с его IMDb id для EZTV).
     Пустой результат возможен: трекеры капризны, ответ всё равно мгновенный."""
     query = q.strip() or ""
-    # Для тайтла каталога: берём его имя как запрос, а IMDb id — для EZTV API.
+    # Для тайтла берём имя как запрос (и для локального из titles, и для внешнего
+    # из external_titles — иначе у внешних, вроде shi59193 «Реинкарнация
+    # безработного», запрос пуст и трекеры отдают случайное «популярное»).
+    # Аниме ищем по ЛАТИНИЦЕ (Mushoku Tensei…): nyaa/rutor не понимают русского.
     imdb_id = _title_imdb_id(conn, title_id) if title_id else ""
+    is_anime = False
     if not query and title_id:
-        row = conn.execute("SELECT title FROM titles WHERE id = ?", (title_id,)).fetchone()
-        if row:
-            query = row["title"]
+        ext = get_external_title(conn, title_id)
+        if title_id.startswith("shi"):
+            is_anime = True
+            if ext:
+                # Приоритет: английское название > японское ромадзи > русское.
+                query = (ext.get("english") or "")
+                if isinstance(query, list):
+                    query = " ".join(query) if len(query) > 1 else (query[0] if query else "")
+                if not query.strip():
+                    query = ext.get("title") or ""
+                # Трекеры ищут по основному имени франшизы: полное «Mushoku Tensei:
+                # Jobless Reincarnation Season 3» слишком специфично → 0 раздач,
+                # а «Mushoku Tensei» находит все сезоны/части. Берём часть до «:»
+                # и выкидываем указания сезона.
+                base = re.split(r"[:—«(]", query)[0].strip()
+                base = re.sub(r"\s*(?:-?\s*[sS]eason\s*\d+|-\s*[sS]\d+)", "", base).strip()
+                if base and len(base) >= 4:
+                    query = base
+        else:
+            row = conn.execute("SELECT title,category FROM titles WHERE id = ?", (title_id,)).fetchone()
+            if row:
+                query = (row["title"] or "").strip()
+                is_anime = row["category"] == "anime"
     norm_q = query.strip().lower()
 
     if norm_q:
@@ -1658,13 +1682,25 @@ async def torrents(
                 pass
 
     # 3. Живой опрос трекеров (параллельно, каждый со своим таймаутом).
-    items = await search_all_trackers(query, imdb_id=imdb_id)
+    # is_anime → всегда опрашиваем nyaa (латинское имя аниме там ищется лучше).
+    items = await search_all_trackers(query, imdb_id=imdb_id, anime=is_anime)
     if norm_q:
-        conn.execute(
-            "INSERT OR REPLACE INTO torrent_cache (query, results_json, created_at) VALUES (?,?,?)",
-            (norm_q, json.dumps(items, ensure_ascii=False), now_iso()),
-        )
-        conn.commit()
+        # Кеш — вторичная задача: если воркер держит write-lock БД (он качает и
+        # часто обновляет прогресс), не роняем ответ записью кеша — повторяем
+        # короткими попытками, в крайнем случае отдаём без кеша.
+        for attempt in range(3):
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO torrent_cache (query, results_json, created_at) VALUES (?,?,?)",
+                    (norm_q, json.dumps(items, ensure_ascii=False), now_iso()),
+                )
+                conn.commit()
+                break
+            except sqlite3.OperationalError:
+                conn.rollback()
+                if attempt == 2:
+                    break  # не смогли — отдаём как есть
+                await asyncio.sleep(0.3 + attempt * 0.3)
         if r is not None:
             try:
                 await r.set(cache_key, json.dumps(items, ensure_ascii=False), ex=TORRENT_CACHE_TTL_S)
