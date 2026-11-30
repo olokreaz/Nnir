@@ -377,6 +377,36 @@ Cloudflare «Just a moment» (1337x, EZTV-сайт) парсингом не бе
 `POST /api/admin/orders/{id}/approve`, `POST /api/admin/orders/{id}/reject`.
 Порог «50 ГБ» — константа `HEAVY_SIZE_BYTES` в `backend/downloader.py`.
 
+## Фон: мозаика постеров
+
+Фон приложения — одна статичная картинка `site/public/img/bg-mosaic.jpg`
+(1600×900, ~90 КБ): сетка 8×4 из постеров каталога, размытая и притушенная.
+Она лежит в `body::before` с медленным дрейфом на `transform` (композитится на
+GPU), поверх — градиентное затемнение (`body::after`) и плёночное зерно
+(`.nnir-grain`, SVG-шум одним элементом на всё приложение).
+
+Почему одна картинка, а не 20 постеров в разметке: постеры весят по 40–100 КБ,
+мозаика из них — это +1 МБ на каждый первый заход. Одна картинка — 90 КБ и один
+запрос, а вид тот же. `prefers-reduced-motion` выключает дрейф.
+
+Пересобрать мозаику, когда каталог заметно поменялся:
+
+```bash
+# 1. скачать постеры, которые сейчас в базе
+curl -s localhost:8080/api/titles | python3 -c \
+  'import json,sys; [print(t["poster"]) for t in json.load(sys.stdin)]' > plist.txt
+mkdir -p posters && i=0
+while read p; do i=$((i+1)); curl -s -o "posters/$(printf '%02d' $i).jpg" "http://localhost:8080$p"; done < plist.txt
+
+# 2. собрать сетку 8×4, размыть, повернуть без чёрных углов и обрезать в 16:9
+magick montage posters/*.jpg -tile 8x4 -geometry 240x360+12+12 -background '#0b0b10' montage.png
+magick montage.png -blur 0x9 -modulate 105,80,100 -virtual-pixel tile -distort SRT -6 \
+  +repage -gravity center -crop 1600x900+0+0 +repage -quality 78 site/public/img/bg-mosaic.jpg
+```
+
+`-virtual-pixel tile` важен: без него `-rotate`/`-distort` оставляют по углам
+чёрные клинья, и фон выглядит обрезанным.
+
 ## Стадии (практические работы)
 
 | Стадия | Описание | Тег |
