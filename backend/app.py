@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import re
 import secrets
 import sqlite3
@@ -217,6 +218,31 @@ CREATE TABLE IF NOT EXISTS title_lookup (
     imdb_id    TEXT NOT NULL DEFAULT '',
     source     TEXT NOT NULL DEFAULT 'wikidata',
     fetched_at TEXT NOT NULL
+);
+
+-- Ночное авто-наполнение: что уже видели у внешних источников (дедупликация).
+-- Одна строка на (источник, внешний id): added — попал в каталог, seen —
+-- найден и отклонён (фильтр/дубликат), rejected — не подошёл по данным.
+CREATE TABLE IF NOT EXISTS discover_seen (
+    source     TEXT NOT NULL,
+    source_id  TEXT NOT NULL,
+    title_id   TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL DEFAULT 'seen',
+    query      TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (source, source_id)
+);
+
+-- Журнал ночных прогонов: сколько запросов, найдено, добавлено, ошибки.
+CREATE TABLE IF NOT EXISTS discover_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at  TEXT NOT NULL,
+    finished_at TEXT NOT NULL DEFAULT '',
+    queries     INTEGER NOT NULL DEFAULT 0,
+    found       INTEGER NOT NULL DEFAULT 0,
+    added       INTEGER NOT NULL DEFAULT 0,
+    skipped     INTEGER NOT NULL DEFAULT 0,
+    errors      TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -636,6 +662,7 @@ import shikimori as SHIKI  # noqa: E402  (аниме: русские назва�
 import wikidata as WIKI  # noqa: E402  (русское название -> IMDb id, без ключа)
 import kinopoisk as KP  # noqa: E402  (российские фильмы/сериалы: Кинопоиск)
 import tmdb as TMDB  # noqa: E402  (основной источник: кино, сериалы, аниме — ru-RU)
+import discover as DISC  # noqa: E402  (ночное авто-наполнение: поисковые запросы по всем API)
 
 
 def _load_env_file(path: Path) -> None:
@@ -1078,18 +1105,35 @@ def _needs_refresh(conn: sqlite3.Connection) -> bool:
 
 
 async def refresh_all() -> dict:
-    """Фоновый обход: обогащает все тайтлы из маппинга (идемпотентно)."""
+    """Фоновый обход: обогащает тайтлы, у которых кеш протух (идемпотентно).
+
+    Свежие тайтлы пропускаем: при каталоге в сотни записей полный обход TDMB
+    каждые 6 часов — это минуты работы и лишняя нагрузка на API.
+    """
     async with _omdb_refresh_lock:
         conn = open_db()
         try:
-            ids = [t["id"] for t in conn.execute("SELECT id FROM titles").fetchall()]
+            cutoff = datetime.now(timezone.utc).timestamp() - OMDB_REFRESH_HOURS * 3600
+            rows = conn.execute(
+                "SELECT t.id, c.fetched_at FROM titles t "
+                "LEFT JOIN omdb_cache c ON c.title_id = t.id"
+            ).fetchall()
             done = skipped = 0
-            for cid in ids:
+            for row in rows:
+                cid = row["id"]
+                fetched = row["fetched_at"]
+                try:
+                    fresh = bool(fetched) and datetime.fromisoformat(fetched).timestamp() >= cutoff
+                except (ValueError, TypeError):
+                    fresh = False
+                if fresh:
+                    skipped += 1
+                    continue
                 try:
                     done += 1 if await refresh_single(cid, conn) else 0
                 except Exception:
                     pass
-                # Вежливая пауза между запросами к OMDB (защита rate limit).
+                # Вежливая пауза между запросами к API (защита rate limit).
                 await asyncio.sleep(0.3)
             return {"updated": done, "skipped": skipped}
         finally:
@@ -1131,6 +1175,250 @@ async def _periodic_omdb_refresh() -> None:
             await _refresh_all_guarded()
         except Exception:
             pass  # тихий обход: сеть может отвалиться — сервер не роняем
+
+
+# --------------------------------------------------------------------------- #
+#  Ночное авто-наполнение каталога (поиск по всем API + дедупликация)
+# --------------------------------------------------------------------------- #
+
+DISCOVER_ENABLED = os.environ.get("NNIR_DISCOVER", "1").strip().lower() not in ("0", "off", "false", "no")
+DISCOVER_HOUR = int(os.environ.get("NNIR_DISCOVER_HOUR", "3") or 3)
+DISCOVER_MAX_NEW = int(os.environ.get("NNIR_DISCOVER_MAX", "60") or 60)
+DISCOVER_MIN_YEAR = int(os.environ.get("NNIR_DISCOVER_MIN_YEAR", "1950") or 1950)
+# Тестовый хук: прогон через N секунд после старта (0 — выключено).
+DISCOVER_START_DELAY = int(os.environ.get("NNIR_DISCOVER_START_DELAY", "0") or 0)
+
+_discover_lock = asyncio.Lock()  # один прогон за раз (ручной + ночной не пересекаются)
+
+# Транслитерация для id: «Кухня» → kuhnya. id попадает в URL (/title/<id>),
+# поэтому только latin/digit/дефис.
+_TRANSLIT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "",
+    "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+
+
+def _slugify(text: str, year: int = 0) -> str:
+    """Название → латинский slug для URL тайтла."""
+    low = (text or "").lower().replace("ё", "е")
+    slug = "".join(_TRANSLIT.get(ch, ch) for ch in low)
+    slug = re.sub(r"[^a-z0-9]+", "-", slug).strip("-")
+    if not slug:
+        slug = "title"
+    return f"{slug}-{year}" if year else slug
+
+
+def _unique_title_id(conn: sqlite3.Connection, title: str, year: int) -> str:
+    """Свободный id: базовый slug, при коллизии — slug-2, slug-3, …"""
+    base = _slugify(title, year)
+    candidate, n = base, 2
+    while conn.execute("SELECT 1 FROM titles WHERE id = ?", (candidate,)).fetchone():
+        candidate = f"{base}-{n}"
+        n += 1
+    return candidate
+
+
+async def run_discovery(*, max_new: int | None = None, page_offset: int | None = None) -> dict:
+    """Один прогон наполнения: все доступные запросы → новые тайтлы в каталог.
+
+    Дедупликация двухуровневая:
+      1. `discover_seen` — (источник, внешний id): один и тот же тайтл не
+         добавляется повторно, даже если его нашли два разных запроса;
+      2. каталог — совпадение `lower(title)` + `year`: ловит дубликаты,
+         пришедшие из разных API под разными id.
+    """
+    limit = DISCOVER_MAX_NEW if max_new is None else max_new
+    # Сдвиг страниц по дню года: каждую ночь выборка другая, а не вечный топ-1.
+    offset = page_offset if page_offset is not None else 1 + (datetime.now().timetuple().tm_yday % 3)
+
+    async with _discover_lock:
+        conn = open_db()
+        # Прогон длинный, а рядом пишут воркер заказов и обогащение: ждём
+        # блокировку дольше обычного вместо падения на первом INSERT.
+        conn.execute("PRAGMA busy_timeout = 60000")
+        started = now_iso()
+        run_id = conn.execute("INSERT INTO discover_runs (started_at) VALUES (?)", (started,)).lastrowid
+        conn.commit()
+
+        queries = DISC.available_queries()
+        # Квота на запрос: иначе первый же TMDB-поиск съедает весь лимит и
+        # аниме/русские сериалы/Кинопоиск в каталог не попадают.
+        per_query = max(2, -(-limit // max(1, len(queries)))) if limit else 0
+        found = added = skipped = 0
+        errors: list[str] = []
+        new_ids: list[str] = []
+
+        for query in queries:
+            added_before = added
+            try:
+                candidates = await asyncio.to_thread(DISC.fetch, query, offset)
+            except Exception as exc:  # сеть/лимит API — идём дальше
+                errors.append(f"{query['name']}: {type(exc).__name__}")
+                continue
+            found += len(candidates)
+
+            for cand in candidates:
+                if added >= limit or (per_query and added - added_before >= per_query):
+                    break
+                source_id = (cand.get("source_id") or "").strip()
+                title = (cand.get("title") or "").strip()
+                try:
+                    year = int(cand.get("year") or 0)
+                except (TypeError, ValueError):
+                    year = 0
+                if not source_id:
+                    continue
+                if conn.execute(
+                    "SELECT 1 FROM discover_seen WHERE source = ? AND source_id = ?",
+                    (cand["source"], source_id),
+                ).fetchone():
+                    skipped += 1
+                    continue
+                if not title or year < DISCOVER_MIN_YEAR:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO discover_seen (source, source_id, status, query, created_at) "
+                        "VALUES (?,?,?,?,?)",
+                        (cand["source"], source_id, "rejected", query["name"], now_iso()),
+                    )
+                    skipped += 1
+                    continue
+                dup = conn.execute(
+                    "SELECT id FROM titles WHERE lower(title) = ? AND year = ?", (title.lower(), year)
+                ).fetchone()
+                if dup:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO discover_seen (source, source_id, title_id, status, query, created_at) "
+                        "VALUES (?,?,?,?,?,?)",
+                        (cand["source"], source_id, dup["id"], "seen", query["name"], now_iso()),
+                    )
+                    skipped += 1
+                    continue
+
+                title_id = _unique_title_id(conn, title, year)
+                poster = ""
+                if cand.get("poster_url"):
+                    poster = await _download_poster(cand["poster_url"], title_id)
+                conn.execute(
+                    """INSERT INTO titles
+                       (id, title, year, genre, rating, category, description, poster,
+                        duration, seasons, added_at, cast_json, tags_json, awards_json,
+                        stills_json, ai_summary, featured)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        title_id, title, year, cand.get("genre") or "", float(cand.get("rating") or 0),
+                        cand.get("category") or "classic", cand.get("description") or "",
+                        poster or (cand.get("poster_url") or ""),
+                        cand.get("duration"), cand.get("seasons"), now_iso(),
+                        json.dumps(cand.get("cast") or [], ensure_ascii=False),
+                        json.dumps(cand.get("tags") or [], ensure_ascii=False),
+                        "[]", "[]", None, 0,
+                    ),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO discover_seen (source, source_id, title_id, status, query, created_at) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (cand["source"], source_id, title_id, "added", query["name"], now_iso()),
+                )
+                # Коммит сразу: скачивание постера следующего кандидата занимает
+                # секунды, и открытая транзакция держала бы блокировку записи,
+                # из-за которой остальные запросы падали с "database is locked".
+                conn.commit()
+                added += 1
+                new_ids.append(title_id)
+
+            conn.commit()
+            # Промежуточные счётчики: /api/discover/status показывает прогресс,
+            # не дожидаясь конца прогона (он идёт минутами).
+            conn.execute(
+                "UPDATE discover_runs SET queries=?, found=?, added=?, skipped=? WHERE id=?",
+                (len(queries), found, added, skipped, run_id),
+            )
+            conn.commit()
+            await asyncio.sleep(0.4)  # вежливость к API между запросами
+
+        # Обогащение новинок: описание, рейтинг, актёры, постер — как у старых.
+        enriched = 0
+        for title_id in new_ids:
+            try:
+                if await refresh_single(title_id, conn):
+                    enriched += 1
+            except Exception:
+                continue
+
+        conn.execute(
+            "UPDATE discover_runs SET finished_at=?, queries=?, found=?, added=?, skipped=?, errors=? WHERE id=?",
+            (now_iso(), len(queries), found, added, skipped, "; ".join(errors)[:1000], run_id),
+        )
+        conn.commit()
+        conn.close()
+        return {
+            "run": run_id, "queries": len(queries), "found": found,
+            "added": added, "skipped": skipped, "enriched": enriched,
+            "page_offset": offset, "errors": errors,
+        }
+
+
+def _close_hanging_run(reason: str) -> None:
+    """Закрыть прогон, который не дошёл до финального UPDATE (чтобы не висел fin=false)."""
+    try:
+        conn = open_db()
+        conn.execute(
+            "UPDATE discover_runs SET finished_at=?, errors=? WHERE finished_at = ''",
+            (now_iso(), reason[:500]),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+
+async def _discover_background(limit: int | None) -> None:
+    """Фоновый прогон с явным логом: ошибка задачи не должна теряться молча.
+
+    «database is locked» — не повод терять ночь: рядом с наполнением пишут
+    воркер заказов и обогащение каталога, поэтому прогон повторяется.
+    """
+    for attempt in (1, 2, 3):
+        try:
+            res = await run_discovery(max_new=limit)
+            print(f"[discover] прогон #{res['run']}: найдено {res['found']}, "
+                  f"добавлено {res['added']}, пропущено {res['skipped']}, ошибок {len(res['errors'])}")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() or attempt == 3:
+                print(f"[discover] прогон упал: {type(exc).__name__}: {exc}")
+                _close_hanging_run(f"locked: {exc}")
+                return
+            print(f"[discover] БД занята, повтор через 20 с (попытка {attempt}/3)")
+            _close_hanging_run(f"locked: {exc}")
+            await asyncio.sleep(20)
+        except Exception as exc:
+            print(f"[discover] прогон упал: {type(exc).__name__}: {exc}")
+            return
+
+
+async def _nightly_discovery() -> None:
+    """Cron внутри процесса: раз в сутки в NNIR_DISCOVER_HOUR:00–:59.
+
+    Минута выбирается случайно (как jitter у cron), чтобы несколько стендов
+    не били по API одновременно. Время — локальное время контейнера.
+    """
+    while True:
+        if DISCOVER_START_DELAY:
+            # Проверка планировщика: не ждём 03:00, а запускаемся сразу.
+            await asyncio.sleep(DISCOVER_START_DELAY)
+            await _discover_background(None)
+        now = datetime.now()
+        target = now.replace(hour=DISCOVER_HOUR, minute=random.randint(0, 59), second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        delay = max(60, (target - now).total_seconds())
+        print(f"[discover] следующий прогон: {target.isoformat(timespec='minutes')} (через {int(delay // 60)} мин)")
+        await asyncio.sleep(delay)
+        await _discover_background(None)
 
 
 # --------------------------------------------------------------------------- #
@@ -1818,12 +2106,15 @@ def startup() -> None:
     except FileNotFoundError:
         print("[torrent] aria2 НЕ установлен — «Заказать» будет уходить в error")
 
-    # Крон: фоновый обход OMDB (обогащение реальными данными/постерами).
-    if OMDB_KEY:
-        global _main_loop
-        _main_loop = asyncio.get_event_loop()
+    # Крон: обогащение каталога и ночное авто-наполнение.
+    global _main_loop
+    _main_loop = asyncio.get_event_loop()
+    if OMDB_KEY or TMDB.available():
         _main_loop.create_task(_periodic_omdb_refresh())
         _main_loop.create_task(_refresh_all_guarded())
+    if DISCOVER_ENABLED:
+        _main_loop.create_task(_nightly_discovery())
+    if OMDB_KEY:
         # Воркер очереди заказов (по-одному, честный прогресс через RPC).
         _main_loop.create_task(DLMOD.DownloadWorker(DB_PATH, _main_loop)._run())
         print("[omdb] ключ задан — каталог обогащается с OMDB API")
@@ -2430,6 +2721,39 @@ def admin_orders(conn: sqlite3.Connection = Depends(get_db),
                  user: sqlite3.Row = Depends(admin_required)):
     """Все заказы для панели админа: статус, прогресс, размер, аналоги, автор."""
     return DLMOD.all_orders(conn)
+
+
+@app.post("/api/discover/run")
+async def discover_run(limit: int = Query(default=0, ge=0, le=500),
+                       user: sqlite3.Row = Depends(admin_required)):
+    """Ручной запуск наполнения (ночной cron делает то же самое сам).
+
+    limit — сколько максимум новых тайтлов добавить за прогон (0 = значение
+    из NNIR_DISCOVER_MAX). Работает в фоне, статус — в /api/discover/status.
+    """
+    asyncio.get_running_loop().create_task(_discover_background(limit or None))
+    return {"started": True, "note": "наполнение идёт в фоне — статус в /api/discover/status"}
+
+
+@app.get("/api/discover/status")
+def discover_status(conn: sqlite3.Connection = Depends(get_db),
+                    user: sqlite3.Row = Depends(admin_required)):
+    """Журнал прогонов + что уже видели у источников (для проверки дедупликации)."""
+    runs = [dict(r) for r in conn.execute(
+        "SELECT * FROM discover_runs ORDER BY id DESC LIMIT 10"
+    ).fetchall()]
+    by_source = [dict(r) for r in conn.execute(
+        "SELECT source, status, COUNT(*) AS count FROM discover_seen GROUP BY source, status ORDER BY source"
+    ).fetchall()]
+    return {
+        "enabled": DISCOVER_ENABLED,
+        "hour": DISCOVER_HOUR,
+        "max_new": DISCOVER_MAX_NEW,
+        "queries": [q["name"] for q in DISC.available_queries()],
+        "titles_total": conn.execute("SELECT COUNT(*) FROM titles").fetchone()[0],
+        "seen": by_source,
+        "runs": runs,
+    }
 
 
 class ApproveIn(BaseModel):

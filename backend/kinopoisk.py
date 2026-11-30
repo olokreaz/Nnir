@@ -66,6 +66,30 @@ def search_sync(query: str, page: int = 1) -> list[dict]:
     return [f for f in films if isinstance(f, dict)]
 
 
+def films_page(page: int = 1, genres: str = "", order: str = "NUM_VOTE",
+               rating_from: str = "", year_from: str = "", year_to: str = "",
+               type_: str = "ALL", keyword: str = "") -> list[dict]:
+    """Страница каталога Кинопоиска с фильтрами (для ночного наполнения).
+
+    Эндпоинт: GET /v2.2/films — жанры, тип (FILM/TV_SERIES/ALL), рейтинг,
+    годы, сортировка, пагинация. Возвращает items[] в формате поиска.
+    """
+    params: dict[str, str] = {"page": str(page), "order": order, "type": type_}
+    if genres:
+        params["genres"] = genres
+    if rating_from:
+        params["ratingFrom"] = rating_from
+    if year_from:
+        params["yearFrom"] = year_from
+    if year_to:
+        params["yearTo"] = year_to
+    if keyword:
+        params["keyword"] = keyword
+    data = _get("/v2.2/films", params)
+    items = (data or {}).get("items") or []
+    return [i for i in items if isinstance(i, dict)]
+
+
 def film_sync(film_id: int | str | None) -> dict | None:
     """Полная карточка фильма (нужна, когда в выдаче нет описания/жанров)."""
     if not film_id:

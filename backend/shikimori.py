@@ -48,6 +48,23 @@ def title_sync(shiki_id: int) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def animes_page(page: int = 1, order: str = "popularity", kind: str = "tv",
+                limit: int = 50, genre: str = "", season: str = "") -> list[dict]:
+    """Страница каталога аниме с фильтрами (для ночного наполнения).
+
+    order: popularity | ranked | name; kind: tv | movie | ova | ona.
+    Эндпоинт: GET /api/animes?order=…&kind=…&page=…&limit=…
+    """
+    params = {"page": page, "limit": limit, "order": order, "kind": kind}
+    if genre:
+        params["genre"] = genre
+    if season:
+        params["season"] = season
+    url = f"{SHIKIMORI_API}/animes?" + urllib.parse.urlencode(params)
+    data = _http(url)
+    return [a for a in (data or []) if isinstance(a, dict)] if isinstance(data, list) else []
+
+
 def _poster_url(anime: dict) -> str:
     """Абсолютный URL постера (API отдаёт относительный путь)."""
     img = (anime.get("image") or {}).get("original", "")

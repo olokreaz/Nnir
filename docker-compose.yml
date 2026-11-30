@@ -28,8 +28,16 @@ services:
       - "image.tmdb.org:152.233.93.49"
     environment:
       REDIS_URL: redis://redis:6379/0
+      # Часовой пояс для ночного наполнения: «в 3–4 часа» — это локальное время
+      # (контейнер по умолчанию в UTC, и прогон уезжал бы на 6 утра по Москве).
+      TZ: ${TZ:-Europe/Moscow}
       # Кто админ (email). Пусто = первый зарегистрированный пользователь.
       NNIR_ADMIN_EMAIL: "${NNIR_ADMIN_EMAIL:-}"
+      # Ночное наполнение: час запуска (локальное время), сколько новых тайтлов
+      # максимум и тестовый хук «прогон через N секунд после старта».
+      NNIR_DISCOVER_HOUR: "${NNIR_DISCOVER_HOUR:-3}"
+      NNIR_DISCOVER_MAX: "${NNIR_DISCOVER_MAX:-60}"
+      NNIR_DISCOVER_START_DELAY: "${NNIR_DISCOVER_START_DELAY:-0}"
     depends_on:
       - redis
     volumes:

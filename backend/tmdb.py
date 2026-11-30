@@ -148,6 +148,11 @@ def poster_url(path: str, size: str = "w500") -> str:
     return f"{IMAGE_BASE}/{size}{path}" if path else ""
 
 
+def request(path: str, params: dict | None = None) -> dict | None:
+    """Публичный GET к TMDB (используется ночным наполнением каталога)."""
+    return _get(path, params)
+
+
 def to_title(item: dict, media_type: str, poster_local: str = "") -> dict:
     """Карточка TMDB → поля модели Title, которые обновляются в БД."""
     genres = [g.get("name", "") for g in (item.get("genres") or []) if g.get("name")]
