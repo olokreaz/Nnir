@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
-import { BehaviorSubject, Observable, catchError, map, of } from 'rxjs';
+import { BehaviorSubject, Observable, catchError, map, of, switchMap } from 'rxjs';
 import { apiErrors, AuthService } from './auth.service';
 import { TokenStore } from './token-store';
 
@@ -67,10 +67,19 @@ export class FavoritesService {
 
   /** Переключить лайк. Возвращает новое состояние (true — теперь лайк). */
   toggle(id: string): Observable<boolean> {
-    if (!this.tokens.get()) {
-      this.router.navigate(['/auth']);
-      return of(false);
-    }
+    // Cookie-сессию не видно из JS: ждём /api/auth/me, иначе лайк «в гостя».
+    return this.auth.whenReady().pipe(
+      switchMap((u) => {
+        if (!u) {
+          this.router.navigate(['/auth']);
+          return of(false);
+        }
+        return this.doToggle(id);
+      }),
+    );
+  }
+
+  private doToggle(id: string): Observable<boolean> {
     const current = this.ids$.getValue();
     const wasLiked = current.includes(id);
     // Оптимистично обновляем UI, сервер подтвердит.

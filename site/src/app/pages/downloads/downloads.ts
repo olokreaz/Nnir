@@ -9,6 +9,7 @@ import { apiErrors } from '../../services/auth.service';
 import { WatchHistoryService } from '../../services/watch-history.service';
 import { TokenStore } from '../../services/token-store';
 import { isBrowserRuntime } from '../../services/browser-globals';
+import { VideoPlayerComponent } from '../../components/video-player/video-player';
 
 /** Глава видеофайла (из mkv/mp4 через ffprobe — как секции на YouTube). */
 export interface Chapter { title: string; start: number; end: number; dur: number }
@@ -20,7 +21,7 @@ export interface Chapter { title: string; start: number; end: number; dur: numbe
  */
 @Component({
   selector: 'app-downloads',
-  imports: [DatePipe, RouterLink],
+  imports: [DatePipe, RouterLink, VideoPlayerComponent],
   templateUrl: './downloads.html',
   schemas: [CUSTOM_ELEMENTS_SCHEMA], // <media-player> и пр. из VidStack
 })
@@ -165,7 +166,10 @@ export class DownloadsComponent implements OnInit, OnDestroy {
 
   /** URL текущей серии заказа (0 => первая; сервер вернёт filePath по умолчанию). */
   private streamFor(o: Order, ep: number): string {
-    return this.ordersSvc.streamUrl(o.id) + `&episode=${ep}`;
+    // streamUrl() добавляет ?token= только для localStorage-сессии. С
+    // HttpOnly-cookie токена в URL нет, поэтому разделитель выбираем по факту.
+    const base = this.ordersSvc.streamUrl(o.id);
+    return `${base}${base.includes('?') ? '&' : '?'}episode=${ep}`;
   }
 
   /** Начать с начала (кнопка в оверлее). */

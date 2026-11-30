@@ -158,19 +158,18 @@
         <div class="nnir-player-scroll relative z-10 flex-1 min-h-0 overflow-y-auto">
           <div class="nnir-player-content mx-auto flex flex-col items-center px-3 sm:px-6 pt-2 sm:pt-4 pb-6">
             <div class="nnir-stage-shell w-full flex justify-center">
-              <media-player
-                  [attr.src]="videoUrl()!"
-                  media-type="video"
-                  class="nnir-player"
-                  [attr.poster]="episodePreviewUrl(playing()!, curEp())"
-                  (time-update)="onTime($event)"
+              @defer (on immediate) {
+                <app-video-player
+                  [src]="videoUrl()!"
+                  [poster]="episodePreviewUrl(playing()!, curEp())"
+                  (timeUpdate)="onTime($event)"
                   (pause)="onPause($event)"
-                  (loaded-metadata)="onMeta($event)"
-                  (volume-change)="onVolume($event)"
-                  (rate-change)="onRate($event)">
-                <media-provider></media-provider>
-                <media-video-layout></media-video-layout>
-              </media-player>
+                  (loadedMetadata)="onMeta($event)"
+                  (volumeChange)="onVolume($event)"
+                  (rateChange)="onRate($event)" />
+              } @placeholder {
+                <div class="nnir-player w-full aspect-video bg-black/50 rounded-xl animate-pulse"></div>
+              }
             </div>
 
             @if (episodes(playing()).length > 1) {

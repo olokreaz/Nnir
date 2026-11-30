@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { BehaviorSubject, Observable, catchError, map, of, throwError } from 'rxjs';
+import { BehaviorSubject, Observable, catchError, map, of, shareReplay, throwError } from 'rxjs';
 import { User } from '../models/user';
 import { TokenStore } from './token-store';
 import { safeLocalStorage } from './browser-globals';
@@ -30,6 +30,9 @@ export class AuthService {
   /** Текущий пользователь (null — гость). */
   readonly user = this.current$.asObservable();
 
+  /** Единственный запрос «кто я»: сессия может быть в HttpOnly-cookie. */
+  private session$: Observable<User | null> | null = null;
+
   constructor() {
     this.restore();
     // Профиль в localStorage мог устареть (isAdmin изменился, токен протух) —
@@ -37,29 +40,41 @@ export class AuthService {
     this.refreshMe();
   }
 
+  /**
+   * Дождаться проверки сессии. Нужно личным страницам (/downloads, /favorites):
+   * cookie-сессию нельзя прочитать из JS, поэтому «гость или нет» известно
+   * только после ответа /api/auth/me. Запрос один на всё приложение.
+   */
+  whenReady(): Observable<User | null> {
+    if (!this.session$) {
+      this.session$ = this.http.get<User>('/api/auth/me').pipe(
+        map((u) => {
+          this.saveUser(u);
+          return u;
+        }),
+        catchError((err: unknown) => {
+          const status = (err as { status?: number })?.status;
+          // Гасим сессию только при явном отказе. Сеть, 5xx и перезапуск бэкенда
+          // не должны выкидывать пользователя — из-за этого «слетал» вход после
+          // перезагрузки страницы.
+          if (status === 401 || status === 403) this.clearSession();
+          return of(null);
+        }),
+        shareReplay(1),
+      );
+    }
+    return this.session$;
+  }
+
   /** Перезагрузить актуальный профиль с сервера (после рестарта/смены прав). */
   private refreshMe(): void {
-    // Сессия может жить в HttpOnly-cookie, которую видит SSR, поэтому профиль
-    // спрашиваем всегда, а не только когда в localStorage есть токен.
-    this.http.get<User>('/api/auth/me').subscribe({
-      next: (u) => {
-        this.saveUser(u);
-      },
-      error: (err: unknown) => {
-        const status = (err as { status?: number })?.status;
-        // Гасим сессию только при явном отказе. Сеть, 5xx и перезапуск бэкенда
-        // не должны выкидывать пользователя — из-за этого «слетал» вход после
-        // перезагрузки страницы.
-        if (status === 401 || status === 403) {
-          this.clearSession();
-        }
-      },
-    });
+    this.whenReady().subscribe();
   }
 
   /** Сохранить токен + профиль, сделать пользователя текущим. */
   private adoptSession(res: AuthResponse): void {
     this.tokens.set(res.token);
+    this.session$ = null; // новая сессия — «кто я» кешируем заново
     this.saveUser(res.user);
   }
 
@@ -126,6 +141,7 @@ export class AuthService {
 
   clearSession(): void {
     this.tokens.set(null);
+    this.session$ = null;
     safeLocalStorage()?.removeItem('nnir:user');
     this.current$.next(null);
   }

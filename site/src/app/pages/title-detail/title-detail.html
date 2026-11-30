@@ -189,24 +189,31 @@
     </div>
   </section>
 
-  <!-- КАДРЫ -->
+  <!-- КАДРЫ: блок ниже первого экрана — грузим при прокрутке (on viewport) -->
   @if (t.stills && t.stills.length > 0) {
-    <section class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
-      <div class="flex items-center justify-between mb-5">
-        <h2 class="text-xl font-bold">Кадры</h2>
-        <span class="text-sm text-mute">реальные кадры появятся на ПР3</span>
-      </div>
-      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-        @for (still of t.stills; track still) {
-          @if (!failedStills().has(still)) {
-            <div class="rounded-xl overflow-hidden border border-border bg-surface">
-              <img [src]="still" [alt]="'Кадр из ' + t.title" (error)="failStill(still)"
-                   class="w-full aspect-video object-cover hover:scale-105 transition duration-300" loading="lazy" />
-            </div>
+    @defer (on idle) {
+      <section class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
+        <div class="flex items-center justify-between mb-5">
+          <h2 class="text-xl font-bold">Кадры</h2>
+          <span class="text-sm text-mute">реальные кадры появятся на ПР3</span>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+          @for (still of t.stills; track still) {
+            @if (!failedStills().has(still)) {
+              <div class="rounded-xl overflow-hidden border border-border bg-surface">
+                <img [src]="still" [alt]="'Кадр из ' + t.title" (error)="failStill(still)"
+                     class="w-full aspect-video object-cover hover:scale-105 transition duration-300" loading="lazy" />
+              </div>
+            }
           }
-        }
+        </div>
+      </section>
+    } @placeholder {
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
+        <div class="h-6 w-24 rounded-full bg-surface animate-pulse mb-5"></div>
+        <div class="h-40 rounded-xl bg-surface animate-pulse"></div>
       </div>
-    </section>
+    }
   }
 
   <!-- НОМИНАЦИИ -->
@@ -377,18 +384,29 @@
     </div>
   }
 
-  <!-- ПОХОЖЕЕ -->
+  <!-- ПОХОЖЕЕ: грузим при прокрутке, чтобы не тормозить первый экран -->
   @if (similar().length > 0) {
-    <section class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
-      <div class="flex items-center justify-between mb-5">
-        <h2 class="text-xl font-bold">Похожее</h2>
-        <a [routerLink]="['/category', t.category]" class="text-sm text-neon-rose hover:underline">Вся категория →</a>
+    @defer (on idle) {
+      <section class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
+        <div class="flex items-center justify-between mb-5">
+          <h2 class="text-xl font-bold">Похожее</h2>
+          <a [routerLink]="['/category', t.category]" class="text-sm text-neon-rose hover:underline">Вся категория →</a>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+          @for (s of similar(); track s.id) {
+            <app-title-card [t]="s" />
+          }
+        </div>
+      </section>
+    } @placeholder {
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
+        <div class="h-6 w-32 rounded-full bg-surface animate-pulse mb-5"></div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+          @for (c of [1, 2, 3, 4, 5]; track c) {
+            <div class="aspect-[2/3] rounded-xl bg-surface animate-pulse"></div>
+          }
+        </div>
       </div>
-      <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-        @for (s of similar(); track s.id) {
-          <app-title-card [t]="s" />
-        }
-      </div>
-    </section>
+    }
   }
 }

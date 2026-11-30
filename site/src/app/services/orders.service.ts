@@ -1,8 +1,8 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
-import { Observable, catchError, map, of, Subject } from 'rxjs';
-import { apiErrors } from './auth.service';
+import { Observable, catchError, map, of, Subject, switchMap } from 'rxjs';
+import { AuthService, apiErrors } from './auth.service';
 import { TokenStore } from './token-store';
 import { TorrentResult } from '../models/title';
 
@@ -60,6 +60,7 @@ export interface AdminOrder extends Order {
 export class OrdersService {
   private readonly http = inject(HttpClient);
   private readonly tokens = inject(TokenStore);
+  private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
 
   private readonly changed = new Subject<void>();
@@ -67,30 +68,40 @@ export class OrdersService {
   readonly onChanged = this.changed.asObservable();
 
   list(): Observable<Order[]> {
-    if (!this.tokens.get()) {
-      this.router.navigate(['/auth']);
-      return of([]);
-    }
-    return this.http.get<Order[]>('/api/orders').pipe(apiErrors());
+    // Сессия может жить в HttpOnly-cookie — её не видно из JS, поэтому ждём
+    // ответ /api/auth/me, а не гадаем по localStorage.
+    return this.auth.whenReady().pipe(
+      switchMap((u) => {
+        if (!u) {
+          this.router.navigate(['/auth']);
+          return of([]);
+        }
+        return this.http.get<Order[]>('/api/orders').pipe(apiErrors());
+      }),
+    );
   }
 
   /** Поставить тайтл в очередь. Без magnet — сервер выберет лучшую раздачу;
    * с magnet — пользователь выбрал конкретную раздачу, всегда ждёт одобрения. */
   order(titleId: string, episode = 1, magnet = ''): Observable<Order | null> {
-    if (!this.tokens.get()) {
-      this.router.navigate(['/auth']);
-      return of(null);
-    }
-    return this.http
-      .post<{ order: Order }>('/api/orders', { titleId, episode, magnet })
-      .pipe(
-        apiErrors(),
-        map((res) => {
-          this.changed.next();
-          return res.order;
-        }),
-        catchError(() => of(null)),
-      );
+    return this.auth.whenReady().pipe(
+      switchMap((u) => {
+        if (!u) {
+          this.router.navigate(['/auth']);
+          return of(null);
+        }
+        return this.http
+          .post<{ order: Order }>('/api/orders', { titleId, episode, magnet })
+          .pipe(
+            apiErrors(),
+            map((res) => {
+              this.changed.next();
+              return res.order;
+            }),
+            catchError(() => of(null)),
+          );
+      }),
+    );
   }
 
   cancel(id: string): Observable<boolean> {

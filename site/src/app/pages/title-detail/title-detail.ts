@@ -3,6 +3,7 @@ import { DatePipe } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription, delay, of, switchMap, tap, timer } from 'rxjs';
+import { distinctUntilChanged, map } from 'rxjs/operators';
 import { CatalogService } from '../../services/catalog.service';
 import { FavoritesService } from '../../services/favorites.service';
 import { CommentsService } from '../../services/comments.service';
@@ -70,6 +71,8 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
 
   private id = '';
   private readonly subs = new Subscription();
+  /** Подписки текущего тайтла: сбрасываются при переходе на другой. */
+  private titleSubs = new Subscription();
 
   private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -92,16 +95,41 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
       }),
     );
 
-    const id = this.route.snapshot.paramMap.get('id');
-    if (!id) {
-      this.notFound.set(true);
-      this.loading.set(false);
-      return;
-    }
+    // Переход между тайтлами (например, клик по «Похожее») не пересоздаёт
+    // компонент: Angular переиспользует его для того же маршрута. Следим за :id.
+    this.subs.add(
+      this.route.paramMap
+        .pipe(
+          map((p) => p.get('id')),
+          distinctUntilChanged(),
+        )
+        .subscribe((id) => {
+          if (!id) {
+            this.notFound.set(true);
+            this.loading.set(false);
+            return;
+          }
+          this.reloadTitle(id);
+        }),
+    );
+  }
+
+  /** Данные тайтла: и первый заход, и переход с другого тайтла. */
+  private reloadTitle(id: string): void {
+    // Подписки прошлого тайтла больше не нужны, состояние сбрасываем.
+    this.titleSubs.unsubscribe();
+    this.titleSubs = new Subscription();
     this.id = id;
+    this.loading.set(true);
+    this.notFound.set(false);
+    this.title.set(null);
+    this.comments.set([]);
+    this.similar.set([]);
+    this.torrents.set(null);
+    this.myOrder.set(null);
 
     // Тайтл из кеша + фоновое обновление, если каталог ещё не загружен.
-    this.subs.add(
+    this.titleSubs.add(
       this.catalog.getById(id).subscribe({
         next: (t) => {
           if (t) {
@@ -120,15 +148,15 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
     );
 
     // Лайк-состояние.
-    this.subs.add(this.favorites.isFavorite(id).subscribe((v) => this.liked.set(v)));
+    this.titleSubs.add(this.favorites.isFavorite(id).subscribe((v) => this.liked.set(v)));
 
     // Комментарии.
-    this.subs.add(this.commentsSvc.byTitle(id).subscribe((c) => this.comments.set(c)));
+    this.titleSubs.add(this.commentsSvc.byTitle(id).subscribe((c) => this.comments.set(c)));
 
     // Существующий заказ на этот тайтл (у авторизованного): если есть — кнопка
     // «Заказать» блокируется, вместо неё показывается статус «в обработке».
     if (!this.isGuest()) {
-      this.subs.add(
+      this.titleSubs.add(
         this.ordersSvc.list().subscribe((orders) => {
           const mine = orders.find((o) => o.titleId === id);
           if (mine) {
@@ -143,12 +171,12 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
     // Сразу зовём /similar — вернёт локальные мгновенно; повтор через 4с
     // подхватит внешние, которые сервер докешировал после открытия детальной.
     this.loadSimilar(id, 0);
-    this.subs.add(timer(4000).pipe(switchMap(() => this.http.get<Title[]>(`/api/titles/${id}/similar`))).subscribe((list) => {
+    this.titleSubs.add(timer(4000).pipe(switchMap(() => this.http.get<Title[]>(`/api/titles/${id}/similar`))).subscribe((list) => {
       if (list.length) this.similar.set(list);
     }));
 
     // Локальный fallback: каталог без серверного ответа.
-    this.subs.add(
+    this.titleSubs.add(
       this.catalog.getCatalog().subscribe((items) => {
         const current = items.find((t) => t.id === id);
         if (!current) return;
@@ -167,7 +195,7 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
     );
 
     // Отметить просмотр — тайтл попадёт в «Продолжить просмотр».
-    this.subs.add(this.history.touch(id, 12).subscribe());
+    this.titleSubs.add(this.history.touch(id, 12).subscribe());
   }
 
   /** Похожие от сервера (/api/titles/{id}/similar), без блокировки детальной.
@@ -175,13 +203,13 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
    * (~10с: поиск в OMDB + скачивание постеров) — переспрашиваем с паузой,
    * пока не увидим разницу или отдаём локальный вариант. */
   private loadSimilar(id: string, attempt: number): void {
-    this.subs.add(
+    this.titleSubs.add(
       this.http.get<Title[]>(`/api/titles/${id}/similar`).pipe(
         tap((list) => {
           if (list.length) this.similar.set(list);
           // Внешние OMDB-похожие гонятся фоном: перепроверяем пару раз с паузой.
           if (attempt < 6 && list.length <= 12) {
-            this.subs.add(timer(2500 + attempt * 1800).pipe(
+            this.titleSubs.add(timer(2500 + attempt * 1800).pipe(
               switchMap(() => this.http.get<Title[]>(`/api/titles/${id}/similar`)),
             ).subscribe((again) => {
               if (again.length && JSON.stringify(again) !== JSON.stringify(list)) {
@@ -304,6 +332,7 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.subs.unsubscribe();
+    this.titleSubs.unsubscribe();
   }
 
   /** Загрузка раздач с трекеров («Где скачать») — по нажатию, без блокировки. */
