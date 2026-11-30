@@ -635,6 +635,7 @@ from omdb import OMDB_API, TITLE_MAP  # noqa: E402  (маппинг катало
 import shikimori as SHIKI  # noqa: E402  (аниме: русские названия/описания, второй источник)
 import wikidata as WIKI  # noqa: E402  (русское название -> IMDb id, без ключа)
 import kinopoisk as KP  # noqa: E402  (российские фильмы/сериалы: Кинопоиск)
+import tmdb as TMDB  # noqa: E402  (основной источник: кино, сериалы, аниме — ru-RU)
 
 
 def _load_env_file(path: Path) -> None:
@@ -840,6 +841,70 @@ def _apply_kp_to_title(t: dict, kp: dict) -> dict:
     return t
 
 
+async def _tmdb_lookup(catalog_id: str, row: sqlite3.Row,
+                       conn: sqlite3.Connection | None = None) -> dict | None:
+    """Тайтл из TMDB по названию каталога + скачанный к себе постер (или None).
+
+    Ищем по русскому названию каталога: у TMDB есть и русские, и оригинальные
+    имена, поэтому «Кухня», «Интерны», «Игра престолов» находятся без отдельных
+    маппингов (в отличие от OMDB, где нужен английский TITLE_MAP).
+    """
+    if not TMDB.available():
+        return None
+    title = (row["title"] or "").strip()
+    if not title:
+        return None
+    try:
+        year = int(row["year"]) if row["year"] else None
+    except (TypeError, ValueError):
+        year = None
+
+    items = await asyncio.to_thread(TMDB.search, title, year)
+    found = TMDB.best_match(items, title, year)
+    if not found:
+        return None
+
+    media_type = found.get("media_type") or ("tv" if found.get("name") else "movie")
+    tmdb_id = found.get("id")
+    full = (
+        await asyncio.to_thread(TMDB.details, media_type, tmdb_id) if tmdb_id else None
+    ) or found
+    data = TMDB.to_title(full, media_type)
+
+    # Постер тянем к себе: свой кеш живёт дольше внешних ссылок и не зависит
+    # от доступности image.tmdb.org в момент показа страницы.
+    poster_path = full.get("poster_path") or found.get("poster_path") or ""
+    poster = await _download_poster(TMDB.poster_url(poster_path), catalog_id + "-tmdb")
+    if poster:
+        data["poster"] = poster
+
+    # IMDb id из TMDB — бесплатный бонус: если понадобится OMDB по id, он уже есть.
+    if conn is not None and data.get("imdb_id"):
+        _remember_imdb_id(conn, catalog_id, data["imdb_id"])
+    return data
+
+
+def _apply_tmdb_to_title(t: dict, data: dict) -> dict:
+    """Поля TMDB поверх каталоговых: описание на русском, жанр, оценка, актёры."""
+    if data.get("description"):
+        t["description"] = data["description"]
+    if data.get("genre"):
+        t["genre"] = data["genre"]
+    if data.get("tags"):
+        t["tags"] = data["tags"]
+    if data.get("rating"):
+        t["rating"] = data["rating"]
+    if data.get("cast"):
+        t["cast"] = data["cast"]
+    if data.get("poster"):
+        t["poster"] = data["poster"]
+    if data.get("duration") and not t.get("duration"):
+        t["duration"] = data["duration"]
+    if data.get("year") and not t.get("year"):
+        t["year"] = data["year"]
+    return t
+
+
 async def _shiki_enrich(catalog_id: str, conn: sqlite3.Connection, base: dict | None = None,
                         force: bool = False) -> dict | None:
     """Аниме-индексация: обогащение тайтла категории anime из Shikimori.
@@ -891,12 +956,19 @@ async def refresh_single(catalog_id: str, conn: sqlite3.Connection) -> bool:
     iso = now_iso()
     category = row["category"] or ""
 
-    # 1. Кинопоиск — основной источник для российского контента (категории
-    #    rus/classic): русское описание, жанры, оценка КП, постер.
-    kp = await _kp_lookup(catalog_id, row) if category in KP_PRIMARY_CATEGORIES else None
+    # 0. TMDB — основной источник для всех категорий: русское описание, жанры,
+    #    оценка, постер и IMDb id одним запросом. Ищет по названию каталога,
+    #    поэтому английские маппинги TITLE_MAP ему не нужны.
+    tmdb = await _tmdb_lookup(catalog_id, row, conn)
+
+    # 1. Кинопоиск — для российского контента (rus/classic), если TMDB пуст:
+    #    русское описание, жанры, оценка КП, постер.
+    kp = None
+    if tmdb is None and category in KP_PRIMARY_CATEGORIES:
+        kp = await _kp_lookup(catalog_id, row)
 
     omdb = None
-    if kp is None:
+    if tmdb is None and kp is None:
         omdb = await _omdb_http(params) if (params and OMDB_KEY) else None
         if omdb is None and OMDB_KEY:
             # Русские тайтлы OMDB по названию часто не находит («Кухня», «Интерны»,
@@ -913,7 +985,21 @@ async def refresh_single(catalog_id: str, conn: sqlite3.Connection) -> bool:
         if omdb is None:
             kp = await _kp_lookup(catalog_id, row)
 
-    if kp is not None:
+    if tmdb is not None:
+        conn.execute(
+            "INSERT OR REPLACE INTO omdb_cache (title_id, omdb_json, poster_local, fetched_at) VALUES (?,?,?,?)",
+            (
+                catalog_id,
+                json.dumps(
+                    {"source": "tmdb", "tmdbId": tmdb.get("tmdbId"), "mediaType": tmdb.get("mediaType")},
+                    ensure_ascii=False,
+                ),
+                tmdb.get("poster") or "",
+                iso,
+            ),
+        )
+        t = _apply_tmdb_to_title(title_row_to_dict(row, conn), tmdb)
+    elif kp is not None:
         t = _apply_kp_to_title(title_row_to_dict(row, conn), kp)
         conn.execute(
             "INSERT OR REPLACE INTO omdb_cache (title_id, omdb_json, poster_local, fetched_at) VALUES (?,?,?,?)",
@@ -939,13 +1025,15 @@ async def refresh_single(catalog_id: str, conn: sqlite3.Connection) -> bool:
         t = title_row_to_dict(row, conn)
 
     # Аниме: второй (а для аниме — основной) источник, работает и без OMDB.
-    # Классификация: категория anime ИЛИ OMDB говорит «Animation + Japan».
-    anime_hint = omdb is not None and _looks_like_anime(omdb)
+    # Классификация: категория anime ИЛИ источник говорит «анимация + Япония».
+    anime_hint = (tmdb is not None and TMDB.looks_like_anime(tmdb)) or (
+        omdb is not None and _looks_like_anime(omdb)
+    )
     shiki = await _shiki_enrich(catalog_id, conn, t, force=anime_hint)
     if shiki:
         t = shiki
 
-    enriched = omdb is not None or shiki is not None or kp is not None
+    enriched = tmdb is not None or omdb is not None or shiki is not None or kp is not None
     if enriched:
         conn.execute(
             "UPDATE titles SET description=?, rating=?, genre=?, cast_json=?, tags_json=?, poster=? WHERE id=?",
@@ -1013,7 +1101,7 @@ def trigger_lazy_refresh() -> None:
     ставим ФОНОВУЮ задачу на главный loop (sync-роут бежит в threadpool,
     поэтому create_task напрямую нельзя). Ответ не блокируется, повторные
     вызовы не дублируют обход (guard в _refresh_all_guarded)."""
-    if not OMDB_KEY:
+    if not (OMDB_KEY or TMDB.available()):
         return
     conn = open_db()
     try:

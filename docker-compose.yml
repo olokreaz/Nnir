@@ -19,6 +19,13 @@ services:
     extra_hosts:
       - "shikimori.one:104.21.30.148"
       - "shikimori.one:172.67.173.45"
+      # TMDB: локальный DNS стенда отдаёт для этих доменов 127.0.0.1/::1
+      # (сетевая фильтрация), поэтому пинуем реальные адреса CloudFront.
+      # Актуальные IP смотреть через DoH: dns.adguard-dns.com/resolve?name=...
+      - "api.themoviedb.org:13.35.254.64"
+      - "api.themoviedb.org:13.35.254.93"
+      - "api.themoviedb.org:13.35.254.57"
+      - "image.tmdb.org:152.233.93.49"
     environment:
       REDIS_URL: redis://redis:6379/0
       # Кто админ (email). Пусто = первый зарегистрированный пользователь.
