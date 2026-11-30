@@ -61,6 +61,11 @@ it/
 - `provideClientHydration(withHttpTransferCacheOptions())` переносит ответы
   серверного рендера в браузер: после гидратации те же GET не повторяются
   (в HTML лежит `<script id="ng-state">` с кешем);
+- сессия хранится в HttpOnly-cookie `nnir_token` (её ставит бэкенд на
+  login/verify, удаляет на logout). `ssrCookieInterceptor` пробрасывает cookie
+  входящего запроса в серверные вызовы API, поэтому шапка уже в первом HTML
+  показывает имя пользователя — без «мигания» гостя до гидратации. JS cookie не
+  видит (HttpOnly), Bearer-токен в localStorage остаётся для совместимости;
 - браузерные API закрыты `services/browser-globals.ts`: на сервере не читается
   localStorage, не создаются подписки на `window`/`document`.
 
@@ -118,6 +123,14 @@ NNIR_API_BASE=http://127.0.0.1:8000 PORT=4000 node dist/site/server/server.mjs
 
 Регистрация двухшаговая: `POST /api/auth/register` «отправляет» 6-символьный
 код → `POST /api/auth/verify` создаёт аккаунт и выдаёт токен → `login`/`logout`.
+
+Сессия: сервер отдаёт токен в JSON и одновременно ставит HttpOnly-cookie
+`nnir_token` (30 дней, SameSite=Lax). Бэкенд принимает любой из вариантов —
+`Authorization: Bearer` или cookie, поэтому серверный рендер видит пользователя,
+а потоковые URL (`<video src>`) работают без токена в адресе. Профиль
+перепроверяется через `/api/auth/me`; выход из аккаунта — только при явном
+401/403, сеть и 5xx сессию не гасят (иначе вход «слетал» при перезагрузке
+во время рестарта бэкенда).
 
 ### Сброс пароля
 

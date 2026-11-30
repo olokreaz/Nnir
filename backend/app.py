@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import snowballstemmer
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, status, UploadFile
+from fastapi import Depends, FastAPI, File, Header, Cookie, HTTPException, Query, Response, status, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -1533,10 +1533,11 @@ def row_to_user(row: sqlite3.Row) -> dict:
 
 
 def auth_required(authorization: str | None = Header(default=None),
+                  nnir_token: str | None = Cookie(default=None),
                   conn: sqlite3.Connection = Depends(get_db)) -> sqlite3.Row:
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется авторизация (Bearer-токен).")
-    token = authorization.split(" ", 1)[1].strip()
+    token = _token_from(authorization, nnir_token)
+    if not token:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется авторизация (Bearer-токен или cookie сессии).")
     row = conn.execute(
         "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?", (token,)
     ).fetchone()
@@ -1546,13 +1547,16 @@ def auth_required(authorization: str | None = Header(default=None),
 
 
 def stream_auth(token: str | None = Query(default=None),
+                nnir_token: str | None = Cookie(default=None),
                 conn: sqlite3.Connection = Depends(get_db)) -> sqlite3.Row:
     """Авторизация для <video src> (нельзя приложить Bearer-заголовок к тегу):
-    токен передаётся query-параметром ?token=… — проверяется так же, как Bearer."""
-    if not token:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется авторизация (?token=…).")
+    токен передаётся query-параметром ?token=… или приходит cookie сессии —
+    проверяется так же, как Bearer."""
+    lookup = (token or "").strip() or (nnir_token or "").strip()
+    if not lookup:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется авторизация (?token=… или cookie).")
     row = conn.execute(
-        "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?", (token,)
+        "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?", (lookup,)
     ).fetchone()
     if row is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Недействительный или истёкший токен.")
@@ -2324,9 +2328,10 @@ def cancel_order(order_id: str,
 # выбрать аналог — другой magnet той же раздачи/тайтла.
 
 def admin_required(authorization: str | None = Header(default=None),
+                   nnir_token: str | None = Cookie(default=None),
                    conn: sqlite3.Connection = Depends(get_db)) -> sqlite3.Row:
     """Как auth_required, но дополнительно проверяет флаг is_admin."""
-    user = auth_required(authorization, conn)
+    user = auth_required(authorization, nnir_token, conn)
     if not user["is_admin"]:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Нужны права администратора.")
     return user
@@ -2542,7 +2547,7 @@ def register(body: RegisterIn):
 
 
 @app.post("/api/auth/verify")
-def verify(body: VerifyIn):
+def verify(body: VerifyIn, response: Response):
     """Шаг 2: проверка 6-символьного кода → создание аккаунта + токен."""
     # Код в POST без email — на ПР3 отправляется вместе с кодом; в демо ищем единственный
     # неистёкший код с совпадением. Для учебного проекта достаточно.
@@ -2576,6 +2581,7 @@ def verify(body: VerifyIn):
     finally:
         conn.close()
     del reg_codes[email]
+    _set_session_cookie(response, token)
     return {"user": row_to_user(user), "token": token}
 
 
@@ -2585,6 +2591,31 @@ def new_session(conn: sqlite3.Connection, user_id: str) -> str:
     return token
 
 
+# Cookie сессии: её видит серверный рендер (SSR), поэтому шапка сразу приходит
+# с именем пользователя, без «мигания» гостя до гидратации. HttpOnly — JS
+# токен не читает, SameSite=Lax — чужие сайты его не отправляют.
+SESSION_COOKIE = "nnir_" "token"
+SESSION_COOKIE_MAX_AGE = 30 * 24 * 3600
+
+
+def _token_from(authorization: str | None, cookie_token: str | None) -> str | None:
+    """Токен из Bearer-заголовка или из cookie сессии (Bearer приоритетнее)."""
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization.split(" ", 1)[1].strip() or None
+    return (cookie_token or "").strip() or None
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=SESSION_COOKIE_MAX_AGE,
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+
+
 def pick_color(name: str) -> str:
     palette = ["#ff4d8d", "#b14cff", "#ff2e63", "#7c6cff", "#ff9f45", "#3ddc97"]
     h = sum(ord(ch) for ch in name) % 997
@@ -2592,7 +2623,7 @@ def pick_color(name: str) -> str:
 
 
 @app.post("/api/auth/login")
-def login(body: LoginIn, conn: sqlite3.Connection = Depends(get_db)):
+def login(body: LoginIn, response: Response, conn: sqlite3.Connection = Depends(get_db)):
     user = conn.execute("SELECT * FROM users WHERE email = ?", (body.email.lower(),)).fetchone()
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Аккаунт с такой почтой не найден.")
@@ -2600,15 +2631,20 @@ def login(body: LoginIn, conn: sqlite3.Connection = Depends(get_db)):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный пароль.")
     token = new_session(conn, user["id"])
     conn.commit()
+    _set_session_cookie(response, token)
     return {"user": row_to_user(user), "token": token}
 
 
 @app.post("/api/auth/logout")
-def logout(authorization: str | None = Header(default=None), conn: sqlite3.Connection = Depends(get_db)):
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization.split(" ", 1)[1].strip()
+def logout(response: Response,
+           authorization: str | None = Header(default=None),
+           nnir_token: str | None = Cookie(default=None),
+           conn: sqlite3.Connection = Depends(get_db)):
+    token = _token_from(authorization, nnir_token)
+    if token:
         conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
         conn.commit()
+    response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True}
 
 

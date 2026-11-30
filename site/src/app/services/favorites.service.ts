@@ -28,31 +28,34 @@ export class FavoritesService {
   readonly ids = this.ids$.asObservable();
 
   constructor() {
-    this.auth.user.subscribe(() => this.load());
-    this.load();
+    // Сессия может быть только в HttpOnly-cookie (тогда localStorage пуст),
+    // поэтому загрузку запускаем и когда сервер подтвердил пользователя.
+    this.auth.user.subscribe((u) => this.load(!!u));
+    this.load(false);
   }
 
   /** Загрузить лайки при старте и после входа/выхода. */
-  private load(): void {
+  private load(hasUser = false): void {
     const token = this.tokens.get();
-    if (!token) {
+    // Ключ кеша: токен из localStorage либо признак cookie-сессии.
+    const key = token ?? (hasUser ? 'cookie' : null);
+    if (!key) {
       this.loadedForToken = null;
       this.loadingForToken = null;
       this.ids$.next([]);
       return;
     }
-    if (this.loadedForToken === token || this.loadingForToken === token) return;
-    this.loadingForToken = token;
+    if (this.loadedForToken === key || this.loadingForToken === key) return;
+    this.loadingForToken = key;
     this.http.get<{ ids: string[] }>('/api/favorites').pipe(apiErrors()).subscribe({
       next: ({ ids }) => {
-        if (this.tokens.get() !== token) return;
         this.loadingForToken = null;
-        this.loadedForToken = token;
+        this.loadedForToken = key;
         this.ids$.next(Array.isArray(ids) ? ids : []);
       },
       error: () => {
-        if (this.loadingForToken === token) this.loadingForToken = null;
-        if (this.tokens.get() === token) this.ids$.next([]);
+        if (this.loadingForToken === key) this.loadingForToken = null;
+        this.ids$.next([]);
       },
     });
   }
