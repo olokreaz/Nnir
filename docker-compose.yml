@@ -37,8 +37,13 @@ services:
   web:
     build: .
     container_name: nnir-site
+    # SSR: Node-сервер рендерит страницы и проксирует /api → http://api:8000.
     ports:
-      - "8080:80"
+      - "8080:4000"
+    environment:
+      # Адрес бэкенда внутри docker-сети: по нему идут и SSR-запросы, и прокси.
+      NNIR_API_BASE: http://api:8000
+      NODE_ENV: production
     depends_on:
       - api
     restart: unless-stopped

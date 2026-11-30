@@ -9,7 +9,10 @@ export interface ClientStorage<T> {
   remove(key: string): Promise<void>;
 }
 
-/** localStorage-реализация с эмуляцией сетевой задержки (видно скелетоны). */
+import { safeLocalStorage } from './browser-globals';
+
+/** localStorage-реализация с эмуляцией сетевой задержки (видно скелетоны).
+ *  На сервере (SSR) хранилища нет — методы тихо ничего не делают. */
 export class LocalStorageBackend<T> implements ClientStorage<T> {
   constructor(private readonly prefix: string, private readonly delayMs = 250) {}
 
@@ -23,7 +26,7 @@ export class LocalStorageBackend<T> implements ClientStorage<T> {
 
   async get(key: string): Promise<T | null> {
     await this.wait();
-    const raw = localStorage.getItem(this.fullKey(key));
+    const raw = safeLocalStorage()?.getItem(this.fullKey(key)) ?? null;
     if (!raw) return null;
     try {
       return JSON.parse(raw) as T;
@@ -34,11 +37,11 @@ export class LocalStorageBackend<T> implements ClientStorage<T> {
 
   async set(key: string, value: T): Promise<void> {
     await this.wait();
-    localStorage.setItem(this.fullKey(key), JSON.stringify(value));
+    safeLocalStorage()?.setItem(this.fullKey(key), JSON.stringify(value));
   }
 
   async remove(key: string): Promise<void> {
     await this.wait();
-    localStorage.removeItem(this.fullKey(key));
+    safeLocalStorage()?.removeItem(this.fullKey(key));
   }
 }

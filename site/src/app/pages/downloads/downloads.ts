@@ -8,6 +8,7 @@ import { ActivityService, ActivityEvent } from '../../services/activity.service'
 import { apiErrors } from '../../services/auth.service';
 import { WatchHistoryService } from '../../services/watch-history.service';
 import { TokenStore } from '../../services/token-store';
+import { isBrowserRuntime } from '../../services/browser-globals';
 
 /** Глава видеофайла (из mkv/mp4 через ffprobe — как секции на YouTube). */
 export interface Chapter { title: string; start: number; end: number; dur: number }
@@ -52,12 +53,19 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   private resumeVideoUrl = ''; // отложенный src, когда показываем оверлей продолжения
 
   ngOnInit(): void {
-    // Esc закрывает плеер (как в кинотеатре).
-    this.subs.add(
-      fromEvent<KeyboardEvent>(document, 'keydown').subscribe((e) => {
-        if (e.key === 'Escape' && this.playing()) this.closePlayer();
-      }),
-    );
+    // При SSR document нет: подписки на события окна/документа — только в браузере.
+    if (isBrowserRuntime) {
+      // Esc закрывает плеер (как в кинотеатре).
+      this.subs.add(
+        fromEvent<KeyboardEvent>(document, 'keydown').subscribe((e) => {
+          if (e.key === 'Escape' && this.playing()) this.closePlayer();
+        }),
+      );
+      // Обновление страницы/уход — сохранить позицию, не дожидаясь 5-сек таймера.
+      this.subs.add(
+        fromEvent(document, 'pagehide').subscribe(() => this.savePosNow()),
+      );
+    }
     // «▶ Смотреть» со страницы тайтла ведёт сюда с ?play=<id>&ep=<N> — открыть сразу.
     this.subs.add(
       this.route.queryParamMap.subscribe((q) => {
@@ -72,10 +80,6 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     // Лента «Недавние»: события с сервера + реактивное обновление.
     this.activitySvc.load();
     this.subs.add(this.activitySvc.events.subscribe((ev) => this.events.set(ev)));
-    // Обновление страницы/уход — сохранить позицию, не дожидаясь 5-сек таймера.
-    this.subs.add(
-      fromEvent(document, 'pagehide').subscribe(() => this.savePosNow()),
-    );
     this.refresh();
     // пока есть активные — поллим
     this.subs.add(

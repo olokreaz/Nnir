@@ -3,6 +3,7 @@ import { HttpClient } from '@angular/common/http';
 import { BehaviorSubject, Observable, fromEvent, interval, of, throwError } from 'rxjs';
 import { catchError, distinctUntilChanged, filter, map, shareReplay, startWith, switchMap, tap } from 'rxjs/operators';
 import { Category, GenreInfo, SortKey, Title, splitGenres } from '../models/title';
+import { isBrowserRuntime } from './browser-globals';
 
 /**
  * Адрес источника данных каталога. ПР3: живой API-бэкенд, проксируется nginx
@@ -57,7 +58,10 @@ export class CatalogService {
   constructor() {
     this.refresh().subscribe();
 
-    // Само-подтягивание: таймер + возврат фокуса на вкладку.
+    // Само-подтягивание: таймер + возврат фокуса на вкладку. На сервере
+    // (SSR) окна нет — рендерим один раз, подписки живут только в браузере.
+    if (!isBrowserRuntime) return;
+
     interval(REFRESH_INTERVAL_MS)
       .pipe(switchMap(() => this.refresh(true)))
       .subscribe();

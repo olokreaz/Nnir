@@ -3,6 +3,7 @@ import { HttpClient } from '@angular/common/http';
 import { BehaviorSubject, Observable, catchError, map, of, throwError } from 'rxjs';
 import { User } from '../models/user';
 import { TokenStore } from './token-store';
+import { safeLocalStorage } from './browser-globals';
 
 interface AuthResponse {
   user: User;
@@ -60,18 +61,19 @@ export class AuthService {
   }
 
   private saveUser(u: User): void {
-    localStorage.setItem('nnir:user', JSON.stringify(u));
+    safeLocalStorage()?.setItem('nnir:user', JSON.stringify(u));
     this.current$.next(u);
   }
 
   /** Восстановить сессию после перезагрузки (профиль сохранён в localStorage). */
   private restore(): void {
-    const stored = localStorage.getItem('nnir:user');
+    const storage = safeLocalStorage();
+    const stored = storage?.getItem('nnir:user') ?? null;
     if (stored) {
       try {
         this.current$.next(JSON.parse(stored) as User);
       } catch {
-        localStorage.removeItem('nnir:user');
+        storage?.removeItem('nnir:user');
       }
     }
   }
@@ -121,7 +123,7 @@ export class AuthService {
 
   clearSession(): void {
     this.tokens.set(null);
-    localStorage.removeItem('nnir:user');
+    safeLocalStorage()?.removeItem('nnir:user');
     this.current$.next(null);
   }
 }
