@@ -37,6 +37,36 @@ body {
   }
 }
 
+/* Бегущая лента на главной («Избранное»): список дублируется целиком,
+   сдвиг на -50% даёт бесшовный цикл; наведение/фокус ставит на паузу. */
+@keyframes nnirMarquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+.nnir-marquee {
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent 0, #000 40px, #000 calc(100% - 40px), transparent 100%);
+}
+.nnir-marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: nnirMarquee var(--marquee-duration, 60s) linear infinite;
+}
+.nnir-marquee:hover .nnir-marquee-track,
+.nnir-marquee:focus-within .nnir-marquee-track {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  .nnir-marquee-track {
+    animation: none;
+  }
+}
+
 /* Кинотеатр: мягкий кадр под блюром, без плоского чёрного фона. */
 .nnir-theater {
   isolation: isolate;

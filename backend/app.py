@@ -209,6 +209,15 @@ CREATE TABLE IF NOT EXISTS torrent_cache (
     results_json TEXT NOT NULL,
     created_at  TEXT NOT NULL
 );
+
+-- Резолв «русское название → IMDb id» через Wikidata (без ключа). Кешируем,
+-- чтобы не дёргать Wikidata на каждый обход каталога.
+CREATE TABLE IF NOT EXISTS title_lookup (
+    title_id   TEXT PRIMARY KEY,
+    imdb_id    TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT 'wikidata',
+    fetched_at TEXT NOT NULL
+);
 """
 
 
@@ -221,6 +230,10 @@ def init_db() -> None:
     except sqlite3.Error:
         pass
     conn.executescript(SCHEMA)
+    # Таблицу downloads создаёт downloader (ORDER_SCHEMA), а миграция ниже её
+    # уже трогает: на чистой БД и на базе «старше downloads» старт падал с
+    # "no such table: downloads". Создаём схему заказов до миграций.
+    conn.executescript(DLMOD.ORDER_SCHEMA)
     # Миграции: добавляем новые колонки в уже существующие таблицы.
     _migrate_add_columns(conn, "watch_progress", {
         "episode": "INTEGER NOT NULL DEFAULT 1",
@@ -238,6 +251,12 @@ def init_db() -> None:
     # Внешние тайтлы (shi…/tt…) могут лайкаться и должны жить в избранном.
     # Старый FK на titles запрещал их сохранение, несмотря на get_external_title.
     _migrate_favorites_external_titles(conn)
+    # Постеры из старого каталога записаны без ведущего слэша ('img/…'):
+    # на вложенных маршрутах браузер считает их относительными и рисует 404.
+    conn.execute(
+        "UPDATE titles SET poster = '/' || poster "
+        "WHERE poster <> '' AND poster NOT LIKE '/%' AND poster NOT LIKE 'http%'"
+    )
     conn.commit()
     conn.close()
 
@@ -614,6 +633,28 @@ def search_titles(rows: list[dict], query: str) -> list[dict]:
 
 from omdb import OMDB_API, TITLE_MAP  # noqa: E402  (маппинг каталог -> OMDB-запрос)
 import shikimori as SHIKI  # noqa: E402  (аниме: русские названия/описания, второй источник)
+import wikidata as WIKI  # noqa: E402  (русское название -> IMDb id, без ключа)
+import kinopoisk as KP  # noqa: E402  (российские фильмы/сериалы: Кинопоиск)
+
+
+def _load_env_file(path: Path) -> None:
+    """Подхватить KEY=VALUE из backend/omdb.env при локальном запуске.
+
+    В docker ключ приходит через env_file в compose. Без этого локальный
+    `uvicorn app:app` молча работал без обогащения: «ключ не задан».
+    Переменные окружения, заданные снаружи, не перетираются.
+    """
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_env_file(BASE_DIR / "omdb.env")
 
 OMDB_KEY = os.environ.get("NNIR_OMDB_KEY", "").strip()
 OMDB_REFRESH_HOURS = 6          # крон-период
@@ -670,6 +711,37 @@ async def _omdb_http(params: dict) -> dict | None:
     return await asyncio.to_thread(_omdb_http_sync, params)
 
 
+def _omdb_by_id_sync(imdb_id: str) -> dict | None:
+    """Запрос к OMDB по IMDb id (?i=tt…). Кино и сериалы, любой язык."""
+    if not OMDB_KEY or not imdb_id:
+        return None
+    q = {"i": imdb_id, "plot": "full", "apikey": OMDB_KEY}
+    url = OMDB_API + "?" + urllib.parse.urlencode(q)
+    try:
+        with urllib.request.urlopen(url, timeout=OMDB_TIMEOUT_S) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        return data if data.get("Response") == "True" else None
+    except Exception:
+        return None
+
+
+async def _omdb_http_by_id(imdb_id: str) -> dict | None:
+    return await asyncio.to_thread(_omdb_by_id_sync, imdb_id)
+
+
+def _known_imdb_id(conn: sqlite3.Connection, title_id: str) -> str:
+    row = conn.execute("SELECT imdb_id FROM title_lookup WHERE title_id = ?", (title_id,)).fetchone()
+    return (row["imdb_id"] or "") if row else ""
+
+
+def _remember_imdb_id(conn: sqlite3.Connection, title_id: str, imdb_id: str) -> None:
+    """Кешируем резолв (в том числе пустой — чтобы не долбить Wikidata)."""
+    conn.execute(
+        "INSERT OR REPLACE INTO title_lookup (title_id, imdb_id, source, fetched_at) VALUES (?,?,?,?)",
+        (title_id, imdb_id or "", "wikidata", now_iso()),
+    )
+
+
 def _download_poster_sync(url: str, catalog_id: str) -> str:
     """Синхронное скачивание постера (вызывается в thread executor)."""
     if not url or not url.startswith("http"):
@@ -709,69 +781,210 @@ def _apply_omdb_to_title(t: dict, omdb: dict, poster_local: str) -> dict:
     return t
 
 
+def _looks_like_anime(omdb: dict) -> bool:
+    """Классификация по OMDB: аниме = жанр Animation/Anime и страна Japan.
+
+    Нужна для тайтлов, которые в каталоге помечены не как anime, но по факту
+    аниме: их тоже индексируем из Shikimori (аниме-базы), а не только из OMDB.
+    """
+    genres = (omdb.get("Genre") or "").lower()
+    country = (omdb.get("Country") or "").lower()
+    return ("animation" in genres or "anime" in genres) and "japan" in country
+
+
+# Категории, для которых Кинопоиск — основной источник: российский контент.
+KP_PRIMARY_CATEGORIES = {"rus", "classic"}
+
+
+async def _kp_lookup(catalog_id: str, row: sqlite3.Row) -> dict | None:
+    """Тайтл из Кинопоиска по русскому названию + скачанный постер (или None)."""
+    if not KP.available():
+        return None
+    title = (row["title"] or "").strip()
+    if not title:
+        return None
+
+    films = await asyncio.to_thread(KP.search_sync, title)
+    film = KP.best_match(films, title)
+    if not film:
+        return None
+
+    poster = await _download_poster(
+        film.get("posterUrl") or film.get("posterUrlPreview") or "", catalog_id + "-kp"
+    )
+    data = KP.to_title(film, poster)
+
+    # В поисковой выдаче описание бывает обрезано/пустым — добираем полную карточку.
+    if not data["description"] or not data["genre"]:
+        full = await asyncio.to_thread(KP.film_sync, film.get("filmId"))
+        if full:
+            more = KP.to_title(full, poster)
+            for field in ("description", "genre", "tags", "rating"):
+                if not data.get(field) and more.get(field):
+                    data[field] = more[field]
+    return data
+
+
+def _apply_kp_to_title(t: dict, kp: dict) -> dict:
+    """Поля Кинопоиска поверх каталоговых: русское описание, жанр, оценка КП, постер."""
+    if kp.get("description"):
+        t["description"] = kp["description"]
+    if kp.get("genre"):
+        t["genre"] = kp["genre"]
+    if kp.get("tags"):
+        t["tags"] = kp["tags"]
+    if kp.get("rating"):
+        t["rating"] = kp["rating"]
+    if kp.get("poster"):
+        t["poster"] = kp["poster"]
+    return t
+
+
+async def _shiki_enrich(catalog_id: str, conn: sqlite3.Connection, base: dict | None = None,
+                        force: bool = False) -> dict | None:
+    """Аниме-индексация: обогащение тайтла категории anime из Shikimori.
+
+    Shikimori — русскоязычная аниме-база: русские названия, описания, жанры,
+    постеры, оценки по сезонам. Для аниме это основной источник, поэтому
+    вызывается и когда OMDB тайтл вообще не знает (обычное дело для аниме).
+    Возвращает поля поверх base (уже применённого OMDB) или None, если тайтл
+    не аниме / не нашёлся / сеть недоступна.
+    """
+    row = conn.execute("SELECT * FROM titles WHERE id = ?", (catalog_id,)).fetchone()
+    if row is None or ((row["category"] or "") != "anime" and not force):
+        return None
+    shiki = await asyncio.to_thread(SHIKI.search_sync, (row["title"] or "").strip()[:60])
+    if not shiki or not shiki[0].get("id"):
+        return None
+    # У Shikimori бывает заглушка ('missing_original.jpg') вместо постера —
+    # берём первый результат, у которого постер реальный.
+    candidate = next(
+        (a for a in shiki if "missing_" not in ((a.get("image") or {}).get("original") or "")),
+        shiki[0],
+    )
+    full = await asyncio.to_thread(SHIKI.title_sync, int(candidate["id"])) or candidate
+    poster = await _download_poster(SHIKI._poster_url(full), catalog_id + "-shi")
+    st = SHIKI.to_title(full, poster)
+
+    t = dict(base or {})
+    t["description"] = st["description"] or t.get("description", "")
+    t["genre"] = st["genre"] or t.get("genre", "")
+    t["tags"] = st["tags"] or t.get("tags", [])
+    if st["poster"]:
+        t["poster"] = st["poster"]
+    if st["rating"]:
+        t["rating"] = st["rating"]
+    return t
+
+
 async def refresh_single(catalog_id: str, conn: sqlite3.Connection) -> bool:
-    """Обогащает один тайтл из OMDB (если есть в маппинге). True — обогатил.
-    Аниме дополнительно пробуем обогатить через Shikimori — русские описания
-    и жанры ценнее английского OMDB-плота (последнее слово за Shikimori)."""
-    params = TITLE_MAP.get(catalog_id)
-    if not params or not OMDB_KEY:
+    """Обогащает один тайтл: OMDB (кино/сериалы) + Shikimori (аниме).
+
+    Аниме индексируется из Shikimori даже при промахе OMDB — иначе тайтлы
+    вроде «Тетради смерти» оставались бы с каталоговым описанием и постером.
+    True — если хоть один источник дал данные.
+    """
+    row = conn.execute("SELECT * FROM titles WHERE id = ?", (catalog_id,)).fetchone()
+    if row is None:
         return False
-    omdb = await _omdb_http(params)
+    params = TITLE_MAP.get(catalog_id)
     iso = now_iso()
-    if omdb is None:
+    category = row["category"] or ""
+
+    # 1. Кинопоиск — основной источник для российского контента (категории
+    #    rus/classic): русское описание, жанры, оценка КП, постер.
+    kp = await _kp_lookup(catalog_id, row) if category in KP_PRIMARY_CATEGORIES else None
+
+    omdb = None
+    if kp is None:
+        omdb = await _omdb_http(params) if (params and OMDB_KEY) else None
+        if omdb is None and OMDB_KEY:
+            # Русские тайтлы OMDB по названию часто не находит («Кухня», «Интерны»,
+            # «Универ»). Резолвим IMDb id через Wikidata (без ключа) и спрашиваем
+            # OMDB по id — так находятся постер, рейтинг, жанр и актёры.
+            imdb_id = _known_imdb_id(conn, catalog_id)
+            if not imdb_id:
+                imdb_id = await asyncio.to_thread(WIKI.resolve_imdb, (row["title"] or "").strip())
+                _remember_imdb_id(conn, catalog_id, imdb_id)
+                await asyncio.sleep(0.2)  # вежливость к Wikidata
+            if imdb_id:
+                omdb = await _omdb_http_by_id(imdb_id)
+        # OMDB не дал ничего (или дал, но постер битый) — последний шанс Кинопоиск.
+        if omdb is None:
+            kp = await _kp_lookup(catalog_id, row)
+
+    if kp is not None:
+        t = _apply_kp_to_title(title_row_to_dict(row, conn), kp)
+        conn.execute(
+            "INSERT OR REPLACE INTO omdb_cache (title_id, omdb_json, poster_local, fetched_at) VALUES (?,?,?,?)",
+            (
+                catalog_id,
+                json.dumps({"source": "kinopoisk", "filmId": kp.get("filmId")}, ensure_ascii=False),
+                kp.get("poster") or "",
+                iso,
+            ),
+        )
+    elif omdb is not None:
+        poster = await _download_poster(omdb.get("Poster", ""), catalog_id)
+        conn.execute(
+            "INSERT OR REPLACE INTO omdb_cache (title_id, omdb_json, poster_local, fetched_at) VALUES (?,?,?,?)",
+            (catalog_id, json.dumps(omdb, ensure_ascii=False), poster, iso),
+        )
+        t = _apply_omdb_to_title(title_row_to_dict(row, conn), omdb, poster)
+    else:
         conn.execute(
             "INSERT OR REPLACE INTO omdb_cache (title_id, omdb_json, fetched_at, error) VALUES (?,?,?,?)",
             (catalog_id, "{}", iso, "not found or api error"),
         )
-        conn.commit()
-        return False
+        t = title_row_to_dict(row, conn)
 
-    poster = await _download_poster(omdb.get("Poster", ""), catalog_id)
-    conn.execute(
-        "INSERT OR REPLACE INTO omdb_cache (title_id, omdb_json, poster_local, fetched_at) VALUES (?,?,?,?)",
-        (catalog_id, json.dumps(omdb, ensure_ascii=False), poster, iso),
-    )
-    # Обновляем читаемые поля каталога (описание, рейтинг, актёры, постер).
-    row = conn.execute("SELECT * FROM titles WHERE id = ?", (catalog_id,)).fetchone()
-    if row:
-        t = _apply_omdb_to_title(title_row_to_dict(row, conn), omdb, poster)
-        # Аниме: пробуем Shikimori — русское описание/жанры/постер поверх OMDB.
-        if (row["category"] or "") == "anime":
-            shiki = await asyncio.to_thread(
-                SHIKI.search_sync, (row["title"] or "").strip()[:60])
-            if shiki and shiki[0].get("id"):
-                full = await asyncio.to_thread(SHIKI.title_sync, int(shiki[0]["id"])) or shiki[0]
-                sp = await _download_poster(SHIKI._poster_url(full), catalog_id + "-shi")
-                st = SHIKI.to_title(full, sp)
-                t["description"] = st["description"] or t["description"]
-                t["genre"] = st["genre"] or t["genre"]
-                t["cast"] = st["cast"] or t["cast"]
-                if st["poster"]:
-                    t["poster"] = st["poster"]
-                if st["rating"]:
-                    t["rating"] = st["rating"]
-                t["tags"] = st["tags"] or t["tags"]
+    # Аниме: второй (а для аниме — основной) источник, работает и без OMDB.
+    # Классификация: категория anime ИЛИ OMDB говорит «Animation + Japan».
+    anime_hint = omdb is not None and _looks_like_anime(omdb)
+    shiki = await _shiki_enrich(catalog_id, conn, t, force=anime_hint)
+    if shiki:
+        t = shiki
+
+    enriched = omdb is not None or shiki is not None or kp is not None
+    if enriched:
         conn.execute(
-            "UPDATE titles SET description=?, rating=?, cast_json=?, poster=? WHERE id=?",
-            (t["description"], t["rating"], json.dumps(t["cast"], ensure_ascii=False), t["poster"], catalog_id),
+            "UPDATE titles SET description=?, rating=?, genre=?, cast_json=?, tags_json=?, poster=? WHERE id=?",
+            (
+                t["description"], t["rating"], t["genre"],
+                json.dumps(t.get("cast", []), ensure_ascii=False),
+                json.dumps(t.get("tags", []), ensure_ascii=False),
+                abs_asset(t["poster"]), catalog_id,
+            ),
         )
     conn.commit()
-    return True
+    return enriched
 
 
 def _needs_refresh(conn: sqlite3.Connection) -> bool:
-    """Есть ли тайтлы из маппинга без свежих OMDB-данных (крон-период)."""
+    """Пора ли обогащать: есть тайтлы маппинга без свежих данных, или в БД
+    ссылка на постер, файла которого нет на диске (переезд volume, сбой
+    скачивания) — такой постер надо перекачать, иначе картинка битая."""
     cutoff = datetime.now(timezone.utc).timestamp() - OMDB_REFRESH_HOURS * 3600
-    for cid in TITLE_MAP:
-        row = conn.execute(
-            "SELECT fetched_at, error FROM omdb_cache WHERE title_id = ?", (cid,)
-        ).fetchone()
-        if not row or row["error"]:
+    # Проверяем ВСЕ тайтлы, а не только ручную карту TITLE_MAP: название
+    # резолвится в IMDb id через Wikidata, поэтому обогащать можно любой.
+    rows = conn.execute(
+        "SELECT t.id, c.fetched_at FROM titles t "
+        "LEFT JOIN omdb_cache c ON c.title_id = t.id"
+    ).fetchall()
+    for row in rows:
+        if not row["fetched_at"]:
             return True
         try:
-            if datetime.fromisoformat(row["fetched_at"]).timestamp() < cutoff:
-                return True
-        except ValueError:
+            fresh = datetime.fromisoformat(row["fetched_at"]).timestamp() >= cutoff
+        except (ValueError, TypeError):
+            return True
+        # Промах тоже кешируется на крон-период, иначе фоновый обход идёт вечно
+        # (аниме и редкие русские тайтлы OMDB не знает — обычное дело).
+        if not fresh:
+            return True
+    for r in conn.execute("SELECT poster FROM titles WHERE poster LIKE '/posters/%'").fetchall():
+        name = Path(r["poster"]).name
+        if name and not (POSTERS_DIR / name).exists():
             return True
     return False
 
@@ -784,9 +997,6 @@ async def refresh_all() -> dict:
             ids = [t["id"] for t in conn.execute("SELECT id FROM titles").fetchall()]
             done = skipped = 0
             for cid in ids:
-                if cid not in TITLE_MAP:
-                    skipped += 1
-                    continue
                 try:
                     done += 1 if await refresh_single(cid, conn) else 0
                 except Exception:
@@ -1235,6 +1445,10 @@ async def _prewarm_similar(title_id: str) -> None:
             ext = await search_omdb_with_cache(conn, q)
             if not ext and q.strip():
                 await search_shikimori_with_cache(conn, q)
+    except sqlite3.Error:
+        # Фоновая задача: блокировка БД или сбой записи не должны всплывать
+        # необработанным исключением в логах. Похожие просто догрузятся позже.
+        pass
     finally:
         conn.close()
 
@@ -1345,6 +1559,20 @@ def stream_auth(token: str | None = Query(default=None),
     return row
 
 
+def abs_asset(url: str | None) -> str:
+    """Путь картинки → абсолютный от корня.
+
+    В каталоге часть постеров записана без ведущего слэша ('img/kuhnya.jpg').
+    На главной браузер такой путь ещё разрешает от корня, а на вложенном
+    маршруте (/title/kuhnya, /genre/…) — относительно него, получается
+    /title/img/kuhnya.jpg и битая картинка. Поэтому наружу всегда отдаём '/img/…'.
+    """
+    p = (url or "").strip()
+    if p and not p.startswith(("/", "http://", "https://", "data:")):
+        return "/" + p
+    return p
+
+
 def title_row_to_dict(row: sqlite3.Row, conn: sqlite3.Connection, user_id: str | None = None) -> dict:
     """Строка titles → модель Title фронта + счётчик лайков из favorites."""
     likes = conn.execute("SELECT COUNT(*) FROM favorites WHERE title_id = ?", (row["id"],)).fetchone()[0]
@@ -1363,13 +1591,15 @@ def title_row_to_dict(row: sqlite3.Row, conn: sqlite3.Connection, user_id: str |
         "rating": row["rating"],
         "category": row["category"],
         "description": row["description"],
-        "poster": row["poster"],
+        "poster": abs_asset(row["poster"]),
         "likes": likes,
         "addedAt": row["added_at"],
         "cast": loads(row["cast_json"], []),
         "tags": loads(row["tags_json"], []),
         "awards": loads(row["awards_json"], []),
-        "stills": loads(row["stills_json"], []),
+        # Кадры тоже лежат путями вида 'img/stills/…' — на вложенном маршруте
+        # без ведущего слэша они превращаются в 404.
+        "stills": [abs_asset(s) for s in loads(row["stills_json"], [])],
         "aiSummary": row["ai_summary"],
         "featured": bool(row["featured"]),
     }
@@ -1523,6 +1753,66 @@ def list_titles(conn: sqlite3.Connection = Depends(get_db)):
     trigger_lazy_refresh()
     rows = conn.execute("SELECT * FROM titles ORDER BY title COLLATE NOCASE").fetchall()
     return [title_row_to_dict(r, conn) for r in rows]
+
+
+# ------------------------------- Жанры ------------------------------------ #
+# Жанр в БД — строка (может быть списком через запятую), поэтому группировку
+# делаем разбором на токены. Источник — только таблица titles, т.е. то, что
+# реально лежит в БД; новые тайтлы попадают в ленты жанров автоматически.
+
+_GENRE_SPLIT = re.compile(r"[,;/|]+")
+
+
+def split_genres(raw: Any) -> list[str]:
+    """'драма, триллер' → ['драма', 'триллер'] (без пустых и дублей)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in _GENRE_SPLIT.split(str(raw or "")):
+        g = part.strip()
+        key = g.lower()
+        if g and key not in seen:
+            seen.add(key)
+            out.append(g)
+    return out
+
+
+@app.get("/api/genres")
+def list_genres(conn: sqlite3.Connection = Depends(get_db)):
+    """Жанры из БД с количеством тайтлов: [{genre, count}], по убыванию count."""
+    counts: dict[str, int] = {}
+    spellings: dict[str, str] = {}
+    for row in conn.execute("SELECT genre FROM titles").fetchall():
+        for g in split_genres(row["genre"]):
+            key = g.lower()
+            spellings.setdefault(key, g)
+            counts[key] = counts.get(key, 0) + 1
+    ordered = sorted(counts, key=lambda k: (-counts[k], k))
+    return [{"genre": spellings[k], "count": counts[k]} for k in ordered]
+
+
+@app.get("/api/genres/{genre}")
+def titles_by_genre(
+    genre: str,
+    sort: str = Query("popular", pattern="^(popular|rating|year|title)$"),
+    limit: int = Query(500, ge=1, le=1000),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    """Все тайтлы одного жанра — страница «Смотреть все» на фронте."""
+    wanted = urllib.parse.unquote(genre).strip().lower()
+    items = [
+        title_row_to_dict(r, conn)
+        for r in conn.execute("SELECT * FROM titles").fetchall()
+        if wanted in {g.lower() for g in split_genres(r["genre"])}
+    ]
+    if sort == "rating":
+        items.sort(key=lambda t: t["rating"], reverse=True)
+    elif sort == "year":
+        items.sort(key=lambda t: t["year"], reverse=True)
+    elif sort == "title":
+        items.sort(key=lambda t: t["title"].lower())
+    else:
+        items.sort(key=lambda t: (t.get("likes") or 0, t["rating"], t["year"]), reverse=True)
+    return {"genre": genre, "total": len(items), "sort": sort, "items": items[:limit]}
 
 
 @app.post("/api/omdb/refresh")

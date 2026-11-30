@@ -13,7 +13,14 @@ import { FavoritesService } from '../../services/favorites.service';
   template: `
     <a [routerLink]="['/title', t.id]" class="group cursor-pointer block">
       <div class="relative rounded-xl overflow-hidden aspect-[2/3] p-2 flex flex-col items-start justify-end">
-        <img [src]="t.poster" [alt]="t.title" class="absolute inset-0 w-full h-full object-cover" />
+        @if (t.poster && !posterFailed()) {
+          <img [src]="t.poster" [alt]="t.title" (error)="posterFailed.set(true)" class="absolute inset-0 w-full h-full object-cover" />
+        } @else {
+          <!-- Тайтл без постера (только что добавлен в БД) — заглушка вместо пустой карточки. -->
+          <div class="absolute inset-0 bg-gradient-to-br from-surface2 to-bg flex items-center justify-center">
+            <span class="text-4xl font-black text-mute/60">{{ t.title.charAt(0) }}</span>
+          </div>
+        }
         <div class="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent"></div>
 
         <!-- Рейтинг -->
@@ -45,6 +52,8 @@ import { FavoritesService } from '../../services/favorites.service';
 export class TitleCardComponent implements OnInit {
   @Input({ required: true }) t!: Title;
   protected readonly liked = signal(false);
+  /** Постер не загрузился (404/битый путь) — рисуем заглушку, а не иконку битой картинки. */
+  protected readonly posterFailed = signal(false);
   private readonly favorites = inject(FavoritesService);
 
   ngOnInit(): void {

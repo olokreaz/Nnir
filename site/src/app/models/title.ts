@@ -63,6 +63,27 @@ export const CATEGORY_LIST: Category[] = ['classic', 'rus', 'anime', 'series'];
 /** Виды сортировки на странице категории. */
 export type SortKey = 'popular' | 'rating' | 'year' | 'title';
 
+/** Жанр из БД + сколько в нём тайтлов (для лент «по жанрам»). */
+export interface GenreInfo {
+  genre: string;
+  count: number;
+}
+
+/** Разбор строки жанра «драма, триллер» на отдельные жанры. */
+export function splitGenres(raw: string | undefined | null): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of String(raw ?? '').split(/[,;/|]+/)) {
+    const g = part.trim();
+    if (!g) continue;
+    const key = g.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(g);
+  }
+  return out;
+}
+
 export const SORT_LABELS: Record<SortKey, string> = {
   popular: 'По популярности',
   rating: 'По рейтингу',

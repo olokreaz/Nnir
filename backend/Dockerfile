@@ -7,11 +7,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 # Каталог копируем рядом с app.py — seed заполнит БД при первом старте.
-COPY backend/app.py ./
-COPY backend/omdb.py ./
-COPY backend/shikimori.py ./
-COPY backend/trackers.py ./
-COPY backend/downloader.py ./
+# Код бэкенда целиком (app.py, omdb.py, shikimori.py, wikidata.py,
+# kinopoisk.py, trackers.py, downloader.py): перечислять по одному — значит
+# забыть новый модуль при следующем добавлении, и контейнер падает импортом.
+COPY backend/*.py ./
 COPY site/public/catalog.json ./catalog.json
 # БД живёт в /srv/data (volume), задано через NNIR_DB в compose.
 ENV NNIR_DB=/srv/data/data.db

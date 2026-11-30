@@ -89,11 +89,16 @@ def to_title(anime: dict, poster_local: str = "") -> dict:
     except (TypeError, ValueError):
         rating = 0.0
     genres = [g.get("russian") or g.get("name", "") for g in (anime.get("genres") or [])]
+    # Демографические метки Shikimori (Сёнен/Сёдзё/…) — не жанр для лент:
+    # в genre берём первый настоящий жанр, а всю метку оставляем в tags.
+    demographic = {"сёнен", "сёдзё", "сэйнэн", "дзёсэй", "кодомо", "детское"}
+    real_genres = [g for g in genres if g.lower() not in demographic]
+    primary_genre = (real_genres or genres or ["аниме"])[0]
     return {
         "id": f"shi{anime.get('id', '')}",
         "title": anime.get("russian") or anime.get("name") or "Без названия",
         "year": _first_year(anime.get("aired_on")),
-        "genre": (genres[0] if genres else "аниме"),
+        "genre": primary_genre,
         "rating": rating,
         "category": "anime",
         "description": desc,

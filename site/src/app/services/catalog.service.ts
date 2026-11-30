@@ -2,7 +2,7 @@ import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { BehaviorSubject, Observable, fromEvent, interval, of, throwError } from 'rxjs';
 import { catchError, distinctUntilChanged, filter, map, shareReplay, startWith, switchMap, tap } from 'rxjs/operators';
-import { Category, SortKey, Title } from '../models/title';
+import { Category, GenreInfo, SortKey, Title, splitGenres } from '../models/title';
 
 /**
  * Адрес источника данных каталога. ПР3: живой API-бэкенд, проксируется nginx
@@ -29,12 +29,15 @@ export class CatalogService {
   private readonly newcomers$ = new BehaviorSubject<string[]>([]);
   private readonly error$ = new BehaviorSubject<string | null>(null);
   private readonly loading$ = new BehaviorSubject(true);
+  private readonly genres$ = new BehaviorSubject<GenreInfo[]>([]);
 
   /** Публичные реактивные состояния. */
   readonly titles = this.catalog$.asObservable();
   readonly newIds = this.newcomers$.asObservable();
   readonly error = this.error$.asObservable();
   readonly loading = this.loading$.asObservable();
+  /** Жанры, которые есть в БД (с количеством) — ленты «по жанрам». */
+  readonly genres = this.genres$.asObservable();
 
   /** Тайтлы, добавленные за последние 7 дней (для секции «Новинки»). */
   readonly recent = this.catalog$.pipe(
@@ -78,6 +81,8 @@ export class CatalogService {
         this.catalog$.next(items);
         this.error$.next(null);
         this.loading$.next(false);
+        // Жанры берём из БД (там же, где каталог) — обновляем вместе с ним.
+        this.loadGenres();
       }),
       catchError((err) => {
         this.error$.next('Не удалось загрузить каталог. Проверьте источник данных.');
@@ -113,6 +118,37 @@ export class CatalogService {
     );
   }
 
+  /** Жанры из БД: GET /api/genres. Если API недоступен — считаем по каталогу. */
+  private loadGenres(): void {
+    this.http
+      .get<GenreInfo[]>('/api/genres')
+      .pipe(catchError(() => of([] as GenreInfo[])))
+      .subscribe((list) => {
+        if (list.length > 0) {
+          this.genres$.next(list);
+          return;
+        }
+        this.genres$.next(countGenresLocally(this.catalog$.getValue()));
+      });
+  }
+
+  /** Все тайтлы жанра с сервера (страница «Смотреть все»): GET /api/genres/{genre}. */
+  getByGenre(genre: string, sort: SortKey = 'popular'): Observable<Title[]> {
+    return this.http
+      .get<{ items: Title[] }>(`/api/genres/${encodeURIComponent(genre)}`, { params: { sort, limit: 1000 } })
+      .pipe(
+        map((res) => res.items ?? []),
+        // Офлайн-фолбэк: фильтруем уже загруженный каталог.
+        catchError(() =>
+          of(
+            this.catalog$
+              .getValue()
+              .filter((t) => splitGenres(t.genre).some((g) => g.toLowerCase() === genre.toLowerCase())),
+          ),
+        ),
+      );
+  }
+
   /** Тайтлы категории с сортировкой. */
   getByCategory(category: Category, sort: SortKey = 'popular'): Observable<Title[]> {
     return this.catalog$.pipe(
@@ -135,6 +171,20 @@ export class CatalogService {
       catchError(() => of([])),
     );
   }
+}
+
+/** Подсчёт жанров по уже загруженному каталогу (фолбэк, если /api/genres недоступен). */
+export function countGenresLocally(items: Title[]): GenreInfo[] {
+  const counts = new Map<string, GenreInfo>();
+  for (const t of items) {
+    for (const g of splitGenres(t.genre)) {
+      const key = g.toLowerCase();
+      const cur = counts.get(key);
+      if (cur) cur.count += 1;
+      else counts.set(key, { genre: g, count: 1 });
+    }
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.genre.localeCompare(b.genre, 'ru'));
 }
 
 /** Сортировка списка тайтлов по ключу. */

@@ -27,7 +27,14 @@
       <a routerLink="/" class="text-sm text-neon-rose hover:underline">← Назад к каталогу</a>
       <div class="mt-6 flex flex-col sm:flex-row gap-8">
         <div class="shrink-0">
-          <img [src]="t.poster" [alt]="t.title" class="w-56 sm:w-64 rounded-2xl object-cover aspect-[2/3] shadow-2xl shadow-black/50" />
+          @if (t.poster && !posterFailed()) {
+            <img [src]="t.poster" [alt]="t.title" (error)="posterFailed.set(true)"
+                 class="w-56 sm:w-64 rounded-2xl object-cover aspect-[2/3] shadow-2xl shadow-black/50" />
+          } @else {
+            <div class="w-56 sm:w-64 aspect-[2/3] rounded-2xl bg-gradient-to-br from-surface2 to-bg flex items-center justify-center shadow-2xl shadow-black/50">
+              <span class="text-6xl font-black text-mute/60">{{ t.title.charAt(0) }}</span>
+            </div>
+          }
         </div>
         <div class="flex-1">
           <div class="flex flex-wrap items-center gap-2">
@@ -191,9 +198,12 @@
       </div>
       <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
         @for (still of t.stills; track still) {
-          <div class="rounded-xl overflow-hidden border border-border bg-surface">
-            <img [src]="still" [alt]="'Кадр из ' + t.title" class="w-full aspect-video object-cover hover:scale-105 transition duration-300" loading="lazy" />
-          </div>
+          @if (!failedStills().has(still)) {
+            <div class="rounded-xl overflow-hidden border border-border bg-surface">
+              <img [src]="still" [alt]="'Кадр из ' + t.title" (error)="failStill(still)"
+                   class="w-full aspect-video object-cover hover:scale-105 transition duration-300" loading="lazy" />
+            </div>
+          }
         }
       </div>
     </section>

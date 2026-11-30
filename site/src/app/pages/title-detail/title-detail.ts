@@ -24,6 +24,16 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   protected readonly title = signal<Title | null>(null);
   protected readonly loading = signal(true);
   protected readonly notFound = signal(false);
+  /** Постер не загрузился (404/битый путь) — показываем заглушку вместо иконки битой картинки. */
+  protected readonly posterFailed = signal(false);
+  /** Кадры, которые не загрузились, — просто не показываем их плитки. */
+  protected readonly failedStills = signal<Set<string>>(new Set());
+
+  protected failStill(src: string): void {
+    const next = new Set(this.failedStills());
+    next.add(src);
+    this.failedStills.set(next);
+  }
 
   /** Лайк текущего пользователя. */
   protected readonly liked = signal(false);
