@@ -1,0 +1,133 @@
+services:
+  # --- Хранилище: единственная база. Сюда не ходит никто, кроме data ---
+  postgres:
+    image: postgres:17-alpine
+    container_name: nnir-postgres
+    environment:
+      POSTGRES_USER: ${NNIR_PG_USER:-nnir}
+      POSTGRES_PASSWORD: ${NNIR_PG_PASSWORD:-nnir}
+      POSTGRES_DB: ${NNIR_PG_DB:-nnir}
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${NNIR_PG_USER:-nnir} -d ${NNIR_PG_DB:-nnir}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # --- Кеш «мозга»: короткоживущие результаты поиска (TTL, LRU-эвикция) ---
+  redis:
+    image: redis:7-alpine
+    container_name: nnir-redis
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru", "--appendonly", "no"]
+    restart: unless-stopped
+
+  # --- data: Postgres, авторизация, артефакты, файлы, стриминг (Go) ---
+  data:
+    build:
+      context: .
+      dockerfile: data/Dockerfile
+    container_name: nnir-data
+    environment:
+      NNIR_DATABASE_URL: postgres://${NNIR_PG_USER:-nnir}:${NNIR_PG_PASSWORD:-nnir}@postgres:5432/${NNIR_PG_DB:-nnir}?sslmode=disable
+      # Общий секрет с backend: внутренние /internal/* закрыты им.
+      NNIR_DATA_TOKEN: ${NNIR_DATA_TOKEN:-nnir-dev-token}
+      NNIR_ADMIN_EMAIL: ${NNIR_ADMIN_EMAIL:-}
+      # HLS для файлов, которые браузер не берёт напрямую (HEVC, AC-3/DTS).
+      NNIR_HLS: ${NNIR_HLS:-1}
+      NNIR_JOB_WORKERS: ${NNIR_JOB_WORKERS:-2}
+      NNIR_LOG_LEVEL: ${NNIR_LOG_LEVEL:-info}
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      # Постеры, кадры, превью, HLS — артефакты data-сервиса.
+      - media:/srv/media
+      # Скачанные фильмы: папку пишет api (торрент-воркер), читает data.
+      - ${NNIR_STREAMS_DIR:-streams}:/srv/streams
+    depends_on:
+      postgres:
+        condition: service_healthy
+    expose:
+      - "8100"
+    restart: unless-stopped
+
+  # --- backend: «мозг» — TMDB/КП/OMDB/Shikimori, торренты, ночное наполнение ---
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: nnir-api
+    env_file:
+      - ./backend/omdb.env
+    # shikimori.one не резолвится через внешний DNS в этом окружении
+    # (NXDOMAIN от 8.8.8.8/1.1.1.1 — сетевая фильтрация), а хост знает
+    # Cloudflare-IP. Фиксируем их: аниме-поиск работает независимо от DNS.
+    extra_hosts:
+      - "shikimori.one:104.21.30.148"
+      - "shikimori.one:172.67.173.45"
+      # TMDB: локальный DNS стенда отдаёт для этих доменов 127.0.0.1/::1
+      # (сетевая фильтрация), поэтому пинуем реальные адреса CloudFront.
+      - "api.themoviedb.org:13.35.254.64"
+      - "api.themoviedb.org:13.35.254.93"
+      - "api.themoviedb.org:13.35.254.57"
+      - "image.tmdb.org:152.233.93.49"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      # Куда ходить за данными и каким секретом подтверждаться.
+      NNIR_DATA_URL: http://data:8100
+      NNIR_DATA_TOKEN: ${NNIR_DATA_TOKEN:-nnir-dev-token}
+      # Часовой пояс для ночного наполнения: «в 3–4 часа» — это локальное время.
+      TZ: ${TZ:-Europe/Moscow}
+      NNIR_ADMIN_EMAIL: "${NNIR_ADMIN_EMAIL:-}"
+      NNIR_DISCOVER_HOUR: "${NNIR_DISCOVER_HOUR:-3}"
+      NNIR_DISCOVER_MAX: "${NNIR_DISCOVER_MAX:-60}"
+      NNIR_DISCOVER_START_DELAY: "${NNIR_DISCOVER_START_DELAY:-0}"
+      # Куда качает торрент-воркер (эта же папка смонтирована в data).
+      NNIR_STREAMS: /srv/streams
+    depends_on:
+      - data
+      - redis
+    volumes:
+      # Куда качаются фильмы/сериалы. По умолчанию — docker named volume.
+      # Чтобы качать на СВОЙ диск: NNIR_STREAMS_DIR=/путь/к/диску в .env.
+      - ${NNIR_STREAMS_DIR:-streams}:/srv/streams
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+  web:
+    build: .
+    container_name: nnir-site
+    # SSR: Node-сервер рендерит страницы и проксирует /api → http://api:8000.
+    # Наружу порт не публикуем: единственная точка входа — nginx.
+    expose:
+      - "4000"
+    environment:
+      # Адрес бэкенда внутри docker-сети: по нему идут и SSR-запросы, и прокси.
+      NNIR_API_BASE: http://api:8000
+      NODE_ENV: production
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    container_name: nnir-nginx
+    # Единственный опубликованный порт стенда: gzip, кеш-заголовки,
+    # X-Forwarded-*; позже — TLS и HTTP/2.
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nnir_proxy.conf:/etc/nginx/nnir_proxy.conf:ro
+    depends_on:
+      - web
+      - api
+      - data
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  media:
+  streams:

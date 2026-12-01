@@ -1,0 +1,278 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/olokreaz/nnir/data/internal/db"
+	"github.com/olokreaz/nnir/data/internal/media"
+)
+
+var mediaExt = map[string]string{
+	".mp4": "video/mp4", ".m4v": "video/mp4", ".mkv": "video/x-matroska",
+	".webm": "video/webm", ".avi": "video/x-msvideo", ".mov": "video/quicktime",
+	".ts": "video/mp2t", ".mpg": "video/mpeg", ".flv": "video/x-flv",
+	".m3u8": "application/vnd.apple.mpegurl",
+}
+
+// orderRouteID срезает расширение у id: плееру (VidStack) нужен суффикс в URL,
+// чтобы определить тип медиа, а id заказа — без него.
+func orderRouteID(raw string) string {
+	ext := strings.ToLower(filepath.Ext(raw))
+	if _, ok := mediaExt[ext]; ok {
+		return strings.TrimSuffix(raw, filepath.Ext(raw))
+	}
+	return raw
+}
+
+// insideStreams проверяет, что путь не выходит за корень скачанных файлов.
+func (s *Server) insideStreams(path string) (string, bool) {
+	root := filepath.Clean(s.cfg.StreamsDir) + string(os.PathSeparator)
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+	abs = filepath.Clean(abs)
+	if !strings.HasPrefix(abs, root) {
+		return "", false
+	}
+	return abs, true
+}
+
+// orderFilePath выбирает файл заказа для серии (0/1 — основной).
+func (s *Server) orderFilePath(o *db.Order, episode int) (string, error) {
+	path := o.FilePath
+	if episode > 1 {
+		var files []fileInfo
+		if len(o.Files) > 0 {
+			_ = unmarshalJSON(o.Files, &files)
+		}
+		for _, f := range files {
+			if f.Episode == episode && f.Rel != "" {
+				cand := filepath.Join(s.cfg.StreamsDir, filepath.FromSlash(f.Rel))
+				if _, err := os.Stat(cand); err == nil {
+					path = cand
+					break
+				}
+			}
+		}
+	}
+	if path == "" {
+		return "", os.ErrNotExist
+	}
+	abs, ok := s.insideStreams(path)
+	if !ok {
+		return "", os.ErrPermission
+	}
+	if _, err := os.Stat(abs); err != nil {
+		return "", err
+	}
+	return abs, nil
+}
+
+// stream — файл серии с поддержкой Range. Если рядом лежит браузерная копия
+// (AAC), отдаём её: оригинал с AC-3/DTS плеер не откроет.
+func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.requireUser(w, r, true)
+	if !ok {
+		return
+	}
+	id := orderRouteID(r.PathValue("id"))
+	o, err := s.store.OrderByID(r.Context(), id)
+	if errors.Is(err, db.ErrNotFound) || (err == nil && o.UserID != u.ID) || (err == nil && o.Status != "ready") {
+		fail(w, http.StatusNotFound, "Заказ не найден")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
+		return
+	}
+	if o.FilePath == "" {
+		fail(w, http.StatusConflict, "Файл ещё не готов")
+		return
+	}
+	ep := atoiDefault(r.URL.Query().Get("episode"), 0)
+	path, err := s.orderFilePath(o, ep)
+	if err != nil {
+		fail(w, http.StatusNotFound, "Серия не найдена")
+		return
+	}
+
+	webCopy := media.WebCopyPath(path)
+	if st, err := os.Stat(webCopy); err == nil && st.Size() > 1<<20 {
+		path = webCopy
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		fail(w, http.StatusNotFound, "Файл пропал с диска")
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "Не удалось прочитать файл")
+		return
+	}
+
+	ctype := mediaExt[strings.ToLower(filepath.Ext(path))]
+	if ctype == "" {
+		ctype = "video/mp4"
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Cache-Control", "private, max-age=0")
+	// ServeContent сам разбирает Range/If-Range/HEAD и отдаёт 206/416.
+	http.ServeContent(w, r, filepath.Base(path), st.ModTime(), f)
+}
+
+// preview — постер-кадр заказа (карточка в «Недавних»).
+func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.requireUser(w, r, true)
+	if !ok {
+		return
+	}
+	o := s.orderByIDOwner(w, r, u, orderRouteID(r.PathValue("id")))
+	if o == nil {
+		return
+	}
+	if o.Preview == "" {
+		fail(w, http.StatusNotFound, "Нет превью")
+		return
+	}
+	path := filepath.Join(s.cfg.StreamsDir, filepath.FromSlash(o.Preview))
+	if _, ok := s.insideStreams(path); !ok {
+		fail(w, http.StatusNotFound, "Нет превью")
+		return
+	}
+	if _, err := os.Stat(path); err != nil {
+		fail(w, http.StatusNotFound, "Нет превью")
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	http.ServeFile(w, r, path)
+}
+
+// episodePreview — кадр конкретной серии; генерируется лениво ffmpeg-ом.
+func (s *Server) episodePreview(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.requireUser(w, r, true)
+	if !ok {
+		return
+	}
+	o := s.orderByIDOwner(w, r, u, orderRouteID(r.PathValue("id")))
+	if o == nil {
+		return
+	}
+	ep := atoiDefault(r.URL.Query().Get("episode"), 0)
+	source, err := s.orderFilePath(o, ep)
+	if err != nil {
+		fail(w, http.StatusNotFound, "Файл серии не найден")
+		return
+	}
+	preview, err := media.EnsurePreview(r.Context(), s.paths, source)
+	if err != nil || preview == "" {
+		fail(w, http.StatusNotFound, "Нет превью серии")
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	http.ServeFile(w, r, preview)
+}
+
+func (s *Server) orderByIDOwner(w http.ResponseWriter, r *http.Request, u *db.User, id string) *db.Order {
+	o, err := s.store.OrderByID(r.Context(), id)
+	if errors.Is(err, db.ErrNotFound) || (err == nil && o.UserID != u.ID) || (err == nil && o.Status != "ready") {
+		fail(w, http.StatusNotFound, "Заказ не найден")
+		return nil
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
+		return nil
+	}
+	return o
+}
+
+// chaptersJSON — главы файла (чипы под плеером).
+func (s *Server) chaptersJSON(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.requireUser(w, r, true)
+	if !ok {
+		return
+	}
+	o := s.orderByIDOwner(w, r, u, orderRouteID(r.PathValue("id")))
+	if o == nil {
+		return
+	}
+	path, err := s.orderFilePath(o, atoiDefault(r.URL.Query().Get("episode"), 0))
+	if err != nil {
+		fail(w, http.StatusNotFound, "Файл пропал с диска")
+		return
+	}
+	list, _ := media.Chapters(r.Context(), s.cfg.FFprobePath, path)
+	writeJSON(w, http.StatusOK, list)
+}
+
+// chaptersVTT — те же главы как WebVTT для <track kind="chapters">.
+func (s *Server) chaptersVTT(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.requireUser(w, r, true)
+	if !ok {
+		return
+	}
+	o := s.orderByIDOwner(w, r, u, orderRouteID(r.PathValue("id")))
+	if o == nil {
+		return
+	}
+	path, err := s.orderFilePath(o, atoiDefault(r.URL.Query().Get("episode"), 0))
+	if err != nil {
+		fail(w, http.StatusNotFound, "Файл пропал с диска")
+		return
+	}
+	list, _ := media.Chapters(r.Context(), s.cfg.FFprobePath, path)
+	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	_, _ = w.Write([]byte(media.ChaptersVTT(list)))
+}
+
+// hlsFile — плейлист и сегменты HLS: /api/stream/{id}/hls/{ep}/{file}.
+func (s *Server) hlsFile(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.requireUser(w, r, true)
+	if !ok {
+		return
+	}
+	o := s.orderByIDOwner(w, r, u, orderRouteID(r.PathValue("id")))
+	if o == nil {
+		return
+	}
+	ep := atoiDefault(r.PathValue("ep"), 1)
+	name := filepath.Base(r.PathValue("file"))
+	allowed := name == "index.m3u8" || strings.HasPrefix(name, "seg_") || name == "init.mp4"
+	if !allowed {
+		fail(w, http.StatusNotFound, "Файл не найден")
+		return
+	}
+	// HLS лежит рядом с видеофайлом серии: <папка заказа>/hls/<ep>/.
+	source, err := s.orderFilePath(o, ep)
+	if err != nil {
+		fail(w, http.StatusNotFound, "HLS ещё не собран")
+		return
+	}
+	path := filepath.Join(filepath.Dir(source), "hls", strconv.Itoa(ep), name)
+	if _, ok := s.insideStreams(path); !ok {
+		fail(w, http.StatusNotFound, "Файл не найден")
+		return
+	}
+	if _, err := os.Stat(path); err != nil {
+		fail(w, http.StatusNotFound, "HLS ещё не собран")
+		return
+	}
+	if strings.HasSuffix(name, ".m3u8") {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	} else {
+		w.Header().Set("Content-Type", "video/mp2t")
+	}
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	http.ServeFile(w, r, path)
+}

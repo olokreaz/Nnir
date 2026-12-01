@@ -538,6 +538,85 @@ magick montage.png -blur 0x9 -modulate 105,80,100 -virtual-pixel tile -distort S
 `-virtual-pixel tile` важен: без него `-rotate`/`-distort` оставляют по углам
 чёрные клинья, и фон выглядит обрезанным.
 
+## Разделение на три сервиса (data: Go + Postgres)
+
+Сайт делится на три части с разной ответственностью:
+
+```
+site     Angular SSR            только UI; /api/... — тот же контракт
+backend  FastAPI (Python)       «мозг»: TMDB/КП/OMDB/Shikimori, торренты,
+                                ночное наполнение, создание заказов
+data     Go + Postgres + ffmpeg авторизация, каталог, избранное/комментарии/
+                                прогресс/лента, заказы и их файлы, постеры,
+                                кадры, превью, стриминг (Range + HLS), главы
+```
+
+`data` — единственный владелец базы: в Postgres не ходит никто, кроме него.
+«Мозг» работает через внутренний HTTP-API `/internal/...` с общим секретом
+`X-Data-Token`; наружу эти маршруты закрыты nginx-ом (`/internal/ → 403`).
+
+### Что сделано (этап 1)
+
+- `data/` — сервис на Go (`net/http`, `pgx`), образ `golang:1.27-alpine` +
+  `ffmpeg`, миграции схемы на старте.
+  Публичные маршруты повторяют прежний контракт, фронт не меняется:
+  `/api/auth/*`, `/api/stream/{id}` (Range), `/api/stream/{id}/preview`,
+  `/api/stream/{id}/episode-preview`, `/api/stream/{id}/chapters[.vtt]`,
+  `/api/stream/{id}/hls/{ep}/{file}`, `/api/favorites`, `/api/comments`,
+  `/api/watch`, `/api/activity`, `/api/titles/{id}/like`, `/api/orders` (чтение
+  и удаление), `/api/admin/orders*`, `/api/admin/upload`, `/posters/*`,
+  `/media/*`.
+- Схема Postgres: пользователи и сессии, каталог (OMDB-ответ и резолв IMDb
+  лежат на самом тайтле — бывшие `omdb_cache`/`title_lookup`), внешние тайтлы,
+  избранное, комментарии, прогресс, лента, заказы с сериями, артефакты
+  (постеры/кадры/превью/HLS с sha256 для дедупликации), очередь медиа-заданий,
+  журнал наполнения, кеш «заглянуть в torrent».
+- Стриминг: `http.ServeContent` (Range/HEAD/206, sendfile), браузерная копия
+  `*.web.mp4` (AAC) подхватывается автоматически; для несовместимых файлов
+  фоном собирается HLS (`hls/<ep>/index.m3u8`, сегменты TS).
+- Медиа-задачи живут в Postgres (`media_jobs`): превью кадра, веб-копия, HLS.
+  Воркеры в процессе data берут задачи `FOR UPDATE SKIP LOCKED`, рестарт
+  ничего не теряет; `orders.media_info` показывает, что уже готово.
+- `data/cmd/nnir-migrate` — перенос старой SQLite в Postgres (пользователи с
+  прежними хешами pbkdf2, каталог, избранное, комментарии, прогресс, лента,
+  заказы, журнал) и копирование постеров.
+- `docker-compose.split.yml` + `nginx.split.conf` — целевая топология с
+  `postgres`, `data`, маршрутизацией по путям и общими заголовками прокси
+  (`nnir_proxy.conf`).
+
+### Как запустить data отдельно
+
+```bash
+docker run -d --name nnir-pg -e POSTGRES_PASSWORD=nnir -e POSTGRES_USER=nnir \
+  -e POSTGRES_DB=nnir -p 5433:5432 postgres:17-alpine
+
+cd data
+NNIR_DATABASE_URL='postgres://nnir:nnir@127.0.0.1:5433/nnir?sslmode=disable' \
+NNIR_MEDIA_DIR=/srv/media NNIR_STREAMS=/srv/streams NNIR_DATA_TOKEN=dev-token \
+  go run ./cmd/nnir-data
+
+# перенос данных и постеров из старой базы
+NNIR_DATABASE_URL='postgres://nnir:nnir@127.0.0.1:5433/nnir?sslmode=disable' \
+  go run ./cmd/nnir-migrate -sqlite ../backend/data.db -posters ../backend/posters
+```
+
+### Что осталось (этап 2)
+
+Переключение сайта на новую топологию делается одним куском, чтобы не было
+двух источников правды:
+
+1. «Мозг» перестаёт ходить в SQLite: каталог, внешние тайтлы, заказы и журнал
+   наполнения — через `data_client` (`/internal/titles`, `/internal/orders`,
+   `/internal/discover/*`), кеши поиска — в Redis.
+2. Торрент-воркер пишет прогресс в `/internal/orders/{id}` (PATCH), превью и
+   веб-копии больше не собирает — это делает data.
+3. `docker-compose.split.yml` → `docker-compose.yml`, `nginx.split.conf` →
+   `nginx.conf`; старый `api-data` вольюм больше не нужен.
+
+До этого шага рабочая топология остаётся прежней (`docker-compose.yml`,
+`nginx.conf`): старый стек продолжает обслуживать сайт, а data можно поднимать
+рядом и проверять отдельно.
+
 ## Стадии (практические работы)
 
 | Стадия | Описание | Тег |
