@@ -37,6 +37,8 @@ QUEUED = "queued"
 DOWNLOADING = "downloading"
 READY = "ready"
 ERROR = "error"
+# Колбэки после перехода заказа в READY (app.py вешает сборку веб-копии видео).
+ON_READY: list = []
 # Тяжёлая раздача (>50 ГБ): ждёт одобрения админа, воркер её НЕ трогает.
 PENDING = "pending_approval"
 # Порог «тяжёлый торрент» — большие копии (сериалы целиком, ремастеринг).
@@ -359,6 +361,13 @@ class DownloadWorker:
         rel = preview.relative_to(STREAMS_DIR).as_posix() if preview else ""
         self._set(oid, READY, progress=1.0, file_path=str(target), file_size=fsize,
                   preview=rel, files_json=json.dumps(files_info, ensure_ascii=False))
+        # Заказ готов — уведомляем подписчиков (например, app.py собирает
+        # браузерную копию: AC-3/DTS браузеры не декодируют).
+        for callback in ON_READY:
+            try:
+                callback(oid)
+            except Exception:
+                pass
 
     def _pick_media_file(self, files: list[Path]) -> Path | None:
         # Только видео — цель стрим на сайт. Не-видео (pdf/zip) не подходит:
@@ -774,7 +783,7 @@ def _order_dict(row: sqlite3.Row) -> dict:
     d = dict(row)
     # snake_case из БД → camelCase (ожидает фронт): date, file, title, author, torrent.
     for k in ("created_at", "updated_at", "file_path", "file_size", "title_id",
-              "user_name", "user_email", "torrent_size"):
+              "user_name", "user_email", "torrent_size", "web_path", "media_info"):
         if k in d:
             camel = "".join(p.capitalize() if i else p
                             for i, p in enumerate(k.split("_")))

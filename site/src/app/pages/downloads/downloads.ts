@@ -160,6 +160,22 @@ export class DownloadsComponent implements OnInit, OnDestroy {
         if (Number.isFinite(vol) && vol >= 0 && vol <= 1) p.volume = vol;
         const rate = Number(localStorage.getItem('nnir:rate'));
         if (Number.isFinite(rate) && rate > 0 && rate <= 3) p.playbackRate = rate;
+        // Понятная ошибка вместо пустого экрана: чаще всего это звук AC-3/DTS,
+        // который браузер не декодирует. Бэкенд в этот момент уже собирает
+        // AAC-копию и сам подменит файл в /api/stream.
+        p.addEventListener(
+          'error',
+          () => {
+            const code = (p as unknown as { error?: { code?: number } }).error?.code;
+            if (code === 4 || code === 3) {
+              this.videoError.set(
+                'Браузер не смог воспроизвести файл — скорее всего, звук AC-3/DTS. ' +
+                'Сервер уже готовит совместимую копию: попробуйте открыть видео через пару минут.',
+              );
+            }
+          },
+          { once: true },
+        );
       });
     });
   }

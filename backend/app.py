@@ -273,6 +273,9 @@ def init_db() -> None:
         "alternatives_json": "TEXT NOT NULL DEFAULT '[]'",
         "torrent_size": "INTEGER NOT NULL DEFAULT 0",
         "files_json": "TEXT NOT NULL DEFAULT '[]'",
+        # Браузерная копия (AAC) и разбор кодеков: см. backend/media.py.
+        "web_path": "TEXT NOT NULL DEFAULT ''",
+        "media_info": "TEXT NOT NULL DEFAULT ''",
     })
     # Внешние тайтлы (shi…/tt…) могут лайкаться и должны жить в избранном.
     # Старый FK на titles запрещал их сохранение, несмотря на get_external_title.
@@ -663,6 +666,7 @@ import wikidata as WIKI  # noqa: E402  (русское название -> IMDb 
 import kinopoisk as KP  # noqa: E402  (российские фильмы/сериалы: Кинопоиск)
 import tmdb as TMDB  # noqa: E402  (основной источник: кино, сериалы, аниме — ru-RU)
 import discover as DISC  # noqa: E402  (ночное авто-наполнение: поисковые запросы по всем API)
+import media as MEDIA  # noqa: E402  (веб-копия видео: AC-3/DTS → AAC, чтобы играло в браузере)
 
 
 def _load_env_file(path: Path) -> None:
@@ -1422,6 +1426,81 @@ async def _nightly_discovery() -> None:
 
 
 # --------------------------------------------------------------------------- #
+#  Веб-копия видео (AC-3/DTS → AAC): такие дорожки браузеры не декодируют
+# --------------------------------------------------------------------------- #
+
+WEBCOPY_MAX_FILES = 8
+_webcopy_locks: dict[str, asyncio.Lock] = {}
+
+
+async def build_web_copies(order_id: str) -> dict:
+    """Собрать браузерные копии всех видео заказа (фоном, после готовности).
+
+    Видео копируется без перекодирования, звук — в AAC 2.0. Если звук уже AAC,
+    файл пропускается: копия не нужна.
+    """
+    lock = _webcopy_locks.setdefault(order_id, asyncio.Lock())
+    if lock.locked():
+        return {"order": order_id, "skipped": "уже идёт"}
+    async with lock:
+        conn = open_db()
+        try:
+            row = conn.execute("SELECT * FROM downloads WHERE id = ?", (order_id,)).fetchone()
+            if row is None:
+                return {"error": "нет заказа"}
+            files = json.loads(row["files_json"] or "[]")
+            paths = [DLMOD.STREAMS_DIR / f["rel"] for f in files if f.get("rel")]
+            if not paths and row["file_path"]:
+                paths = [Path(row["file_path"])]
+            paths = [
+                p for p in paths
+                if p.exists() and p.suffix.lower() in {".mp4", ".mkv", ".m4v", ".mov"}
+            ][:WEBCOPY_MAX_FILES]
+
+            built: list[str] = []
+            skipped: list[str] = []
+            probed: list[dict] = []
+            for path in paths:
+                info = await asyncio.to_thread(MEDIA.probe, path)
+                probed.append({"file": path.name, **(info or {})})
+                if not MEDIA.needs_web_copy(info):
+                    skipped.append(path.name)
+                    continue
+                out = await asyncio.to_thread(MEDIA.make_web_copy, path)
+                if out:
+                    built.append(str(out))
+
+            conn.execute(
+                "UPDATE downloads SET web_path = ?, media_info = ? WHERE id = ?",
+                (built[0] if built else (row["web_path"] or ""),
+                 json.dumps(probed, ensure_ascii=False), order_id),
+            )
+            conn.commit()
+            return {"order": order_id, "built": built, "skipped": skipped}
+        finally:
+            conn.close()
+
+
+async def _sweep_web_copies() -> None:
+    """На старте добрать копии для готовых заказов (не больше двух за запуск)."""
+    await asyncio.sleep(15)
+    conn = open_db()
+    try:
+        rows = conn.execute(
+            "SELECT id FROM downloads WHERE status = ? AND (web_path = '' OR web_path IS NULL) LIMIT 2",
+            (DLMOD.READY,),
+        ).fetchall()
+    finally:
+        conn.close()
+    for row in rows:
+        try:
+            res = await build_web_copies(row["id"])
+            print(f"[media] {row['id']}: веб-копий собрано {len(res.get('built') or [])}")
+        except Exception as exc:
+            print(f"[media] {row['id']}: {type(exc).__name__}: {exc}")
+
+
+# --------------------------------------------------------------------------- #
 #  Поиск по OMDB с кешем (поисковый запрос -> внешние тайтлы -> БД)
 # --------------------------------------------------------------------------- #
 
@@ -2114,6 +2193,9 @@ def startup() -> None:
         _main_loop.create_task(_refresh_all_guarded())
     if DISCOVER_ENABLED:
         _main_loop.create_task(_nightly_discovery())
+    # Веб-копия видео: после готовности заказа и для тех, что уже скачаны.
+    DLMOD.ON_READY.append(lambda oid: _main_loop.create_task(build_web_copies(oid)))
+    _main_loop.create_task(_sweep_web_copies())
     if OMDB_KEY:
         # Воркер очереди заказов (по-одному, честный прогресс через RPC).
         _main_loop.create_task(DLMOD.DownloadWorker(DB_PATH, _main_loop)._run())
@@ -2723,6 +2805,14 @@ def admin_orders(conn: sqlite3.Connection = Depends(get_db),
     return DLMOD.all_orders(conn)
 
 
+@app.post("/api/admin/orders/{order_id}/webcopy")
+async def admin_build_webcopy(order_id: str,
+                              user: sqlite3.Row = Depends(admin_required)):
+    """Собрать браузерную копию (AAC) вручную: для уже скачанных заказов."""
+    asyncio.get_running_loop().create_task(build_web_copies(order_id))
+    return {"started": True, "note": "копия собирается в фоне, статус — в mediaInfo заказа"}
+
+
 @app.post("/api/discover/run")
 async def discover_run(limit: int = Query(default=0, ge=0, le=500),
                        user: sqlite3.Row = Depends(admin_required)):
@@ -2863,6 +2953,13 @@ def stream_order(order_id: str, episode: int | None = Query(default=None, ge=0),
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Серия не найдена")
     if not path.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл пропал с диска")
+    # Браузеры не декодируют AC-3/DTS: если рядом уже собран `<имя>.web.mp4`
+    # (видео copy + AAC, см. backend/media.py), отдаём его. Иначе — оригинал:
+    # Chrome часть AC-3 играет, остальные получат «формат не поддерживается»,
+    # а копия доедет в фоне после заказа.
+    web_copy = MEDIA.web_path_for(path)
+    if web_copy.exists() and web_copy.stat().st_size > 1024 * 1024:
+        path = web_copy
     # Content-Type по реальному расширению: mkv ≠ mp4, браузер откажется
     # парсить Matroska как video/mp4 (висит на networkState=LOADING).
     media = {
