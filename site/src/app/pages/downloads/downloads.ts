@@ -40,6 +40,8 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   protected readonly curEp = signal<number>(0);
   // Главы видеофайла (Intro/OP/Part A… — как секции на YouTube).
   protected readonly chapters = signal<Chapter[]>([]);
+  // WebVTT с теми же главами — уходит в плеер треком kind="chapters".
+  protected readonly chaptersSrc = signal('');
 
   private readonly ordersSvc = inject(OrdersService);
   private readonly activitySvc = inject(ActivityService);
@@ -236,12 +238,20 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   /** Главы текущей серии — GET /api/stream/{id}/chapters?episode=N. */
   loadChapters(o: Order, ep: number): void {
     this.chapters.set([]);
+    // Трек снимаем сразу: иначе на новой серии останутся секции прошлой.
+    this.chaptersSrc.set('');
     const t = this.tokens?.get?.() ?? null;
     const q = t ? `?episode=${ep}&token=${encodeURIComponent(t)}` : `?episode=${ep}`;
     this.http.get<Chapter[]>(`/api/stream/${o.id}/chapters${q}`)
       .pipe(apiErrors())
       .subscribe({
-        next: (ch) => this.chapters.set(Array.isArray(ch) ? ch : []),
+        next: (ch) => {
+          const list = Array.isArray(ch) ? ch : [];
+          this.chapters.set(list);
+          // Трек — только когда глав реально несколько: одна глава занимает всю
+          // полосу и ничего не даёт, а пустой трек лишний раз грузит сервер.
+          if (list.length > 1) this.chaptersSrc.set(`/api/stream/${o.id}/chapters.vtt${q}`);
+        },
         error: () => this.chapters.set([]),
       });
   }
@@ -345,6 +355,7 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     this.curEp.set(0);
     this.resumeVideoUrl = '';
     this.chapters.set([]);
+    this.chaptersSrc.set('');
   }
 
   /** Мгновенно сохранить текущую позицию (закрытие, уход со страницы). */

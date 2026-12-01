@@ -31,7 +31,16 @@ import 'vidstack/player/layouts/default';
       (loaded-metadata)="loadedMetadata.emit($event)"
       (volume-change)="volumeChange.emit($event)"
       (rate-change)="rateChange.emit($event)">
-      <media-provider></media-provider>
+      <media-provider>
+        <!-- Главы треком (WebVTT), а не пропсами: VidStack по kind="chapters"
+             сам режет таймлайн на секции (media-slider-chapters в layout по
+             умолчанию) и подписывает их в превью при наведении — как YouTube.
+             @for по URL, а не @if: смена серии должна пересоздать <track>,
+             иначе плеер продолжит показывать главы прошлой серии. -->
+        @for (trackSrc of chaptersTracks; track trackSrc) {
+          <track kind="chapters" [attr.src]="trackSrc" srclang="ru" label="Главы" default />
+        }
+      </media-provider>
       <media-video-layout></media-video-layout>
     </media-player>
   `,
@@ -39,6 +48,11 @@ import 'vidstack/player/layouts/default';
 export class VideoPlayerComponent {
   @Input({ required: true }) src = '';
   @Input() poster = '';
+  /** URL WebVTT с главами (пусто — глав нет, таймлайн обычный). */
+  @Input() set chaptersSrc(url: string) {
+    this.chaptersTracks = url ? [url] : [];
+  }
+  protected chaptersTracks: string[] = [];
 
   @Output() timeUpdate = new EventEmitter<Event>();
   @Output() pause = new EventEmitter<Event>();

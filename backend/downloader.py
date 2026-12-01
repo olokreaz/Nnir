@@ -721,7 +721,8 @@ def probe_chapters(path: Path, ttl: float = 3600.0) -> list[dict]:
         return hit[1]
     try:
         out = subprocess.run(
-            ["ffprobe", "-v", "quiet", "-show_chapters", "-print_format", "json", str(path)],
+            ["ffprobe", "-v", "quiet", "-show_chapters", "-show_format",
+             "-print_format", "json", str(path)],
             capture_output=True, text=True, timeout=25,
         )
         data = json.loads(out.stdout or "{}")
@@ -731,11 +732,23 @@ def probe_chapters(path: Path, ttl: float = 3600.0) -> list[dict]:
     if not raw:
         _chapters_cache[key] = (time.time(), [])
         return []
+    # Длительность файла нужна, чтобы закрыть последнюю главу: рипперы часто
+    # ставят end_time=0 у последней метки, а на таймлайне это дырка в конце.
+    try:
+        duration = float((data.get("format") or {}).get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
     chapters = []
-    for ch in raw:
+    for i, ch in enumerate(raw):
         start = float(ch.get("start_time") or 0)
-        end = float(ch.get("end_time") or start)
+        end = float(ch.get("end_time") or 0)
         title = (ch.get("tags") or {}).get("title") or ""
+        if end <= start:
+            # Нет конца метки — тянем до следующей главы, иначе до конца файла.
+            nxt = raw[i + 1] if i + 1 < len(raw) else None
+            end = float((nxt or {}).get("start_time") or 0) if nxt else 0.0
+            if end <= start:
+                end = duration if duration > start else start + 1.0
         if title:
             chapters.append({
                 "title": title,
@@ -745,6 +758,30 @@ def probe_chapters(path: Path, ttl: float = 3600.0) -> list[dict]:
             })
     _chapters_cache[key] = (time.time(), chapters)
     return chapters
+
+
+def _vtt_time(sec: float) -> str:
+    """Секунды → «HH:MM:SS.mmm» (таймкод WebVTT, всегда с часами)."""
+    sec = max(0.0, float(sec))
+    return f"{int(sec // 3600):02d}:{int(sec % 3600 // 60):02d}:{sec % 60:06.3f}"
+
+
+def _vtt_text(title: str | None) -> str:
+    """Текст реплики: без переводов строк и «-->» (иначе VTT-парсер сломается)."""
+    text = " ".join(str(title or "").split())
+    return text.replace("-->", "→") or "Глава"
+
+
+def chapters_vtt(chapters: list[dict]) -> str:
+    """Главы → WebVTT для <track kind="chapters">: VidStack рисует их секциями
+    прямо на таймлайне (как деления на прогресс-баре YouTube) и подписью в
+    превью при наведении. Формат: WEBVTT + cue «start --> end / заголовок»."""
+    lines = ["WEBVTT", ""]
+    for i, ch in enumerate(chapters, 1):
+        start = max(0.0, float(ch.get("start") or 0))
+        end = max(start + 0.5, float(ch.get("end") or 0))  # нулевая длина → 0.5 с
+        lines += [str(i), f"{_vtt_time(start)} --> {_vtt_time(end)}", _vtt_text(ch.get("title")), ""]
+    return "\n".join(lines) + "\n"
 
 
 def orders_for_user(db, user_id: str) -> list[dict]:

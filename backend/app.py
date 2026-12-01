@@ -3009,6 +3009,22 @@ def stream_episode_preview(order_id: str, episode: int = Query(default=0, ge=0),
     return FileResponse(preview, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
+def _chapter_file(info: dict, episode: int | None) -> Path:
+    """Файл, из которого читаем главы: тот же выбор серии, что у /api/stream.
+    Веб-копию (AAC) не берём: главы живут в оригинале (mkv/mp4), у копии их нет."""
+    path = Path(info.get("filePath") or "")
+    if episode:
+        for f in info.get("files", []):
+            if f.get("episode") == episode and f.get("rel"):
+                cand = DLMOD.STREAMS_DIR / f["rel"]
+                if cand.exists():
+                    path = cand
+                    break
+    if not path.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл пропал с диска")
+    return path
+
+
 @app.get("/api/stream/{order_id}/chapters")
 def stream_chapters(order_id: str, episode: int | None = Query(default=None, ge=0),
                     conn: sqlite3.Connection = Depends(get_db),
@@ -3020,17 +3036,23 @@ def stream_chapters(order_id: str, episode: int | None = Query(default=None, ge=
     info = DLMOD.order_info(conn, order_id)
     if info is None or info["user_id"] != user["id"] or info["status"] != DLMOD.READY or not info.get("filePath"):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
-    path = Path(info["filePath"])
-    if episode:
-        for f in info.get("files", []):
-            if f.get("episode") == episode and f.get("rel"):
-                cand = DLMOD.STREAMS_DIR / f["rel"]
-                if cand.exists():
-                    path = cand
-                    break
-    if not path.exists():
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл пропал с диска")
-    return DLMOD.probe_chapters(path)
+    return DLMOD.probe_chapters(_chapter_file(info, episode))
+
+
+@app.get("/api/stream/{order_id}/chapters.vtt")
+def stream_chapters_vtt(order_id: str, episode: int | None = Query(default=None, ge=0),
+                        conn: sqlite3.Connection = Depends(get_db),
+                        user: sqlite3.Row = Depends(stream_auth)):
+    """Те же главы, но как WebVTT для `<track kind="chapters">` в плеере.
+    Отдельный маршрут от JSON-версии: `<track src>` не умеет Bearer-заголовок,
+    поэтому токен идёт в query — ровно как у /api/stream. VidStack по этому
+    треку режет таймлайн на секции и подписывает их в превью."""
+    info = DLMOD.order_info(conn, order_id)
+    if info is None or info["user_id"] != user["id"] or info["status"] != DLMOD.READY or not info.get("filePath"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
+    body = DLMOD.chapters_vtt(DLMOD.probe_chapters(_chapter_file(info, episode)))
+    return Response(body, media_type="text/vtt; charset=utf-8",
+                    headers={"Cache-Control": "private, max-age=3600"})
 
 
 # ------------------------------ Авторизация --------------------------------- #

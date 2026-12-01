@@ -162,6 +162,7 @@
                 <app-video-player
                   [src]="videoUrl()!"
                   [poster]="episodePreviewUrl(playing()!, curEp())"
+                  [chaptersSrc]="chaptersSrc()"
                   (timeUpdate)="onTime($event)"
                   (pause)="onPause($event)"
                   (loadedMetadata)="onMeta($event)"
