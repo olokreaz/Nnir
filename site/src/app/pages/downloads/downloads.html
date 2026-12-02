@@ -1,122 +1,109 @@
 <main class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
-  <h1 class="text-2xl sm:text-3xl font-bold mb-2">Недавние</h1>
-  <p class="text-sm text-mute mb-6">Последние действия — что посмотрели, заказали, добавили в избранное, скачали magnet.</p>
+  <h1 class="text-2xl sm:text-3xl font-bold mb-2">Загрузки</h1>
+  <p class="text-sm text-mute mb-8">
+    Скачанное и то, что в процессе. Лента действий — на странице
+    <a routerLink="/activity" class="text-neon-rose hover:underline">«Недавние»</a>.
+  </p>
 
   @if (loading()) {
     <div class="text-sm text-mute">Загрузка…</div>
-  } @else if (events().length === 0 && orders().length === 0) {
+  } @else if (orders().length === 0) {
     <div class="rounded-2xl bg-surface border border-border p-8 text-center">
-      <div class="text-3xl mb-2">🕘</div>
-      <p class="text-mute mb-1">Здесь пока пусто.</p>
-      <p class="text-sm text-mute">Откройте любой тайтл — смотрите, заказывайте, добавляйте в избранное, и история появится тут.</p>
+      <div class="text-3xl mb-2">⬇️</div>
+      <p class="text-mute mb-1">Загрузок пока нет.</p>
+      <p class="text-sm text-mute">Откройте тайтл и нажмите «Смотреть» — заказ появится здесь.</p>
     </div>
   } @else {
-    <!-- ЛЕНТА «НЕДАВНИЕ»: последние взаимодействия, самые свежие первыми -->
-    <div class="space-y-2">
-      @for (ev of events(); track ev.createdAt + ev.titleId + ev.type) {
-        @let meta = eventMeta(ev);
-        @let readyOrder = orderOf(ev);
-        <div class="flex items-center gap-3 rounded-2xl bg-surface border border-border p-3.5 hover:border-neon-violet/40 transition">
-          <span class="w-9 h-9 shrink-0 rounded-xl bg-surface2 border border-border flex items-center justify-center text-sm">{{ meta.icon }}</span>
-          <div class="min-w-0 flex-1">
-            <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span class="text-xs font-semibold text-neon-violet">{{ meta.label }}</span>
-              <a [routerLink]="['/title', ev.titleId]" class="text-sm font-semibold truncate hover:text-neon-rose transition">
-                {{ ev.detail || ev.titleId }}
-              </a>
-            </div>
-            @if (ev.type === 'order' && readyOrder) {
-              <span class="text-[11px] text-emerald-400">✓ Готов к просмотру</span>
-            }
-            <div class="text-[11px] text-mute">{{ fmtEventTime(ev.createdAt) }}</div>
-          </div>
-          @if (readyOrder) {
-            <a [routerLink]="['/watch', readyOrder.id]"
-               class="shrink-0 px-3 py-1.5 rounded-full bg-neon-rose/15 text-neon-rose border border-neon-rose/40 text-xs font-semibold hover:bg-neon-rose/10 transition cursor-pointer">
-              ▶ Смотреть
-            </a>
+    @if (active().length > 0) {
+      <section class="mb-8">
+        <h2 class="text-sm font-semibold uppercase tracking-wide text-mute mb-3">Качается · {{ active().length }}</h2>
+        <div class="grid gap-3">
+          @for (o of active(); track o.id) {
+            <ng-container *ngTemplateOutlet="orderCard; context: { $implicit: o }" />
           }
         </div>
-      }
-    </div>
+      </section>
+    }
 
-    <!-- ЗАКАЗЫ: статусы загрузок (дубли ленты нет — показываем те, что в работе) -->
-    @if (orders().length > 0) {
-      <h2 class="mt-10 text-lg font-bold mb-3">Загрузки</h2>
-      <div class="grid gap-4">
-        @for (o of orders(); track o.id) {
-          <div class="rounded-2xl bg-surface border border-border p-4 flex flex-col sm:flex-row gap-4 items-start sm:items-center">
-            <!-- превью -->
-            <div class="w-full sm:w-40 shrink-0 rounded-lg overflow-hidden border border-border bg-surface2 aspect-video relative">
-              @if (o.preview) {
-                <img [src]="previewUrl(o)" class="w-full h-full object-cover" alt="Превью" />
-              } @else {
-                <div class="w-full h-full flex items-center justify-center text-2xl bg-gradient-to-br from-surface2 to-surface">🎬</div>
-              }
-              @if (o.status === 'ready') {
-                <a [routerLink]="['/watch', o.id]" aria-label="Смотреть"
-                   class="absolute inset-0 flex items-center justify-center text-white text-3xl bg-black/40 hover:bg-black/30 transition cursor-pointer">
-                  ▶
-                </a>
-              }
-            </div>
+    @if (ready().length > 0) {
+      <section class="mb-8">
+        <h2 class="text-sm font-semibold uppercase tracking-wide text-mute mb-3">Готово к просмотру · {{ ready().length }}</h2>
+        <div class="grid gap-3">
+          @for (o of ready(); track o.id) {
+            <ng-container *ngTemplateOutlet="orderCard; context: { $implicit: o }" />
+          }
+        </div>
+      </section>
+    }
 
-            <!-- данные -->
-            <div class="min-w-0 flex-1">
-              <a [routerLink]="['/title', o.titleId]" class="font-semibold text-sm hover:text-neon-rose transition line-clamp-2">
-                {{ o.title || o.titleId }}
-              </a>
-              <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-mute">
-                <span [class]="'px-2 py-0.5 rounded-full border text-[11px] font-semibold ' +
-                  (o.status === 'ready' ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40' :
-                   o.status === 'error' ? 'bg-rose-500/15 text-rose-400 border-rose-500/40' :
-                   o.status === 'rejected' ? 'bg-rose-500/15 text-rose-400 border-rose-500/40' :
-                   o.status === 'pending_approval' ? 'bg-amber-500/15 text-amber-400 border-amber-500/40' :
-                   o.status === 'downloading' ? 'bg-sky-500/15 text-sky-400 border-sky-500/40' :
-                   'bg-surface2 text-mute border-border')">
-                  {{ statusLabel(o) }}
-                </span>
-                @if (o.source) {
-                  <span>{{ o.source }}</span>
-                }
-                @if (o.fileSize) {
-                  <span>{{ fmtSize(o) }}</span>
-                }
-                <span>{{ o.createdAt | date:'dd.MM HH:mm' }}</span>
-              </div>
-
-              @if (o.status === 'downloading' || o.status === 'queued') {
-                <div class="mt-2 flex items-center gap-3">
-                  <div class="flex-1 h-1.5 rounded-full bg-surface2 overflow-hidden">
-                    <div class="h-full rounded-full bg-gradient-to-r from-neon-violet to-neon-rose transition-all duration-700"
-                         [style.width.%]="pct(o)"></div>
-                  </div>
-                  <span class="text-[11px] text-mute shrink-0">{{ pct(o) }}%</span>
-                </div>
-              }
-              @if (o.status === 'error' && o.error) {
-                <p class="mt-1 text-[11px] text-rose-400/80 line-clamp-2">{{ o.error }}</p>
-              }
-            </div>
-
-            <!-- действия -->
-            <div class="flex gap-2 shrink-0">
-              @if (o.status === 'ready') {
-                <a [routerLink]="['/watch', o.id]"
-                   class="px-3 py-1.5 rounded-full bg-neon-rose/15 text-neon-rose border border-neon-rose/40 text-xs font-semibold hover:bg-neon-rose/10 transition cursor-pointer">
-                  Смотреть
-                </a>
-              }
-              @if (o.status === 'pending_approval' || o.status === 'rejected' || o.status === 'error') {
-                <button (click)="cancel(o)"
-                        class="px-3 py-1.5 rounded-full bg-surface2 text-mute border border-border text-xs hover:text-rose-400 transition cursor-pointer">
-                  Отменить
-                </button>
-              }
-            </div>
-          </div>
-        }
-      </div>
+    @if (failed().length > 0) {
+      <section class="mb-8">
+        <h2 class="text-sm font-semibold uppercase tracking-wide text-mute mb-3">Не удалось · {{ failed().length }}</h2>
+        <div class="grid gap-3">
+          @for (o of failed(); track o.id) {
+            <ng-container *ngTemplateOutlet="orderCard; context: { $implicit: o }" />
+          }
+        </div>
+      </section>
     }
   }
 </main>
+
+<!-- Одна карточка заказа: превью, название, статус, прогресс, действия -->
+<ng-template #orderCard let-o>
+  <div class="rounded-2xl bg-surface border border-border p-4 flex flex-col sm:flex-row gap-4 items-start sm:items-center">
+    <div class="w-full sm:w-40 shrink-0 rounded-lg overflow-hidden border border-border bg-surface2 aspect-video relative">
+      @if (o.preview) {
+        <img [src]="previewUrl(o)" class="w-full h-full object-cover" alt="Превью" />
+      } @else {
+        <div class="w-full h-full flex items-center justify-center text-2xl bg-gradient-to-br from-surface2 to-surface">🎬</div>
+      }
+      @if (o.status === 'ready') {
+        <a [routerLink]="['/watch', o.id]" aria-label="Смотреть"
+           class="absolute inset-0 flex items-center justify-center text-white text-3xl bg-black/40 hover:bg-black/30 transition cursor-pointer">
+          ▶
+        </a>
+      }
+    </div>
+
+    <div class="min-w-0 flex-1">
+      <a [routerLink]="['/title', o.titleId]" class="font-semibold text-sm hover:text-neon-rose transition line-clamp-2">
+        {{ o.title || o.titleId }}
+      </a>
+      <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-mute">
+        <span [class]="statusClass(o)">{{ statusLabel(o) }}</span>
+        @if (o.source) { <span>{{ o.source }}</span> }
+        @if (o.fileSize) { <span>{{ fmtSize(o) }}</span> }
+        <span>{{ o.createdAt | date:'dd.MM HH:mm' }}</span>
+      </div>
+
+      @if (o.status === 'downloading' || o.status === 'queued') {
+        <div class="mt-2 flex items-center gap-3">
+          <div class="flex-1 h-1.5 rounded-full bg-surface2 overflow-hidden">
+            <div class="h-full rounded-full bg-gradient-to-r from-neon-violet to-neon-rose transition-all duration-700"
+                 [style.width.%]="pct(o)"></div>
+          </div>
+          <span class="text-[11px] text-mute shrink-0">{{ pct(o) }}%</span>
+        </div>
+      }
+      @if (o.status === 'error' && o.error) {
+        <p class="mt-1 text-[11px] text-rose-400/80 line-clamp-2">{{ o.error }}</p>
+      }
+    </div>
+
+    <div class="flex gap-2 shrink-0">
+      @if (o.status === 'ready') {
+        <a [routerLink]="['/watch', o.id]"
+           class="px-3 py-1.5 rounded-full bg-neon-rose/15 text-neon-rose border border-neon-rose/40 text-xs font-semibold hover:bg-neon-rose/10 transition cursor-pointer">
+          Смотреть
+        </a>
+      }
+      @if (o.status === 'pending_approval' || o.status === 'rejected' || o.status === 'error') {
+        <button (click)="cancel(o)"
+                class="px-3 py-1.5 rounded-full bg-surface2 text-mute border border-border text-xs hover:text-rose-400 transition cursor-pointer">
+          Отменить
+        </button>
+      }
+    </div>
+  </div>
+</ng-template>

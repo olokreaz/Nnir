@@ -1,39 +1,37 @@
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
-import { DatePipe } from '@angular/common';
-import { RouterLink, ActivatedRoute, Router } from '@angular/router';
+import { DatePipe, NgTemplateOutlet } from '@angular/common';
+import { RouterLink, Router, ActivatedRoute } from '@angular/router';
 import { Subscription, interval, switchMap } from 'rxjs';
 import { OrdersService, Order } from '../../services/orders.service';
-import { ActivityService, ActivityEvent } from '../../services/activity.service';
 import { apiErrors } from '../../services/auth.service';
 import { TokenStore } from '../../services/token-store';
 
 /**
- * «Недавние»: лента последних взаимодействий (посмотрел, заказал, в избранное,
- * скачал magnet) + статусы загрузок. Плеер живёт на отдельном маршруте
- * /watch/{id}?episode=N: раньше он открывался поверх этой страницы, и после
- * выхода обновление страницы возвращало обратно в плеер.
+ * «Загрузки» (/downloads): только заказы и их статусы — активные, готовые и
+ * проблемные. Лента действий уехала на /activity: одна страница из двух разных
+ * списков читалась как свалка.
  */
 @Component({
   selector: 'app-downloads',
-  imports: [DatePipe, RouterLink],
+  imports: [DatePipe, RouterLink, NgTemplateOutlet],
   templateUrl: './downloads.html',
 })
 export class DownloadsComponent implements OnInit, OnDestroy {
   protected readonly orders = signal<Order[]>([]);
-  protected readonly events = signal<ActivityEvent[]>([]);
   protected readonly loading = signal(true);
-  protected readonly hasActive = signal(false);
+  protected readonly active = signal<Order[]>([]);
+  protected readonly ready = signal<Order[]>([]);
+  protected readonly failed = signal<Order[]>([]);
 
   private readonly ordersSvc = inject(OrdersService);
-  private readonly activitySvc = inject(ActivityService);
   private readonly tokens = inject(TokenStore);
-  private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
   private readonly subs = new Subscription();
 
   ngOnInit(): void {
     // Старые ссылки со страницы тайтла: /downloads?play=<id>&ep=<N> —
-    // переводим на страницу просмотра, чтобы плеер не открывался здесь.
+    // переводим на страницу просмотра.
     this.subs.add(
       this.route.queryParamMap.subscribe((q) => {
         const id = q.get('play');
@@ -46,8 +44,6 @@ export class DownloadsComponent implements OnInit, OnDestroy {
         });
       }),
     );
-    this.activitySvc.load();
-    this.subs.add(this.activitySvc.events.subscribe((ev) => this.events.set(ev)));
     this.refresh();
     this.subs.add(
       interval(3000)
@@ -69,7 +65,9 @@ export class DownloadsComponent implements OnInit, OnDestroy {
       this.ordersSvc.list().pipe(apiErrors()).subscribe({
         next: (list) => {
           this.orders.set(list);
-          this.hasActive.set(list.some((o) => o.status === 'queued' || o.status === 'downloading'));
+          this.active.set(list.filter((o) => o.status === 'queued' || o.status === 'downloading' || o.status === 'pending_approval'));
+          this.ready.set(list.filter((o) => o.status === 'ready'));
+          this.failed.set(list.filter((o) => o.status === 'error' || o.status === 'rejected'));
           this.loading.set(false);
           list.forEach((o) => this.ordersSvc.remember(o));
         },
@@ -78,12 +76,15 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     );
   }
 
+  private hasActive(): boolean {
+    return this.orders().some((o) => o.status === 'queued' || o.status === 'downloading');
+  }
+
   cancel(o: Order): void {
     if (!confirm(`Удалить заказ «${o.title || o.titleId}» и скачанные файлы?`)) return;
     this.subs.add(this.ordersSvc.cancel(o.id).subscribe(() => this.refresh()));
   }
 
-  /** Процент готовности для статуса downloading. */
   pct(o: Order): number {
     return Math.round((o.progress ?? 0) * 100);
   }
@@ -103,6 +104,19 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     return `${v.toFixed(1)} ${u[i]}`;
   }
 
+  /** Классы бейджа статуса целиком — [class] заменяет атрибут, а не дополняет. */
+  statusClass(o: Order): string {
+    const base = 'px-2 py-0.5 rounded-full border text-[11px] font-semibold ';
+    switch (o.status) {
+      case 'ready': return base + 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40';
+      case 'error':
+      case 'rejected': return base + 'bg-rose-500/15 text-rose-400 border-rose-500/40';
+      case 'pending_approval': return base + 'bg-amber-500/15 text-amber-400 border-amber-500/40';
+      case 'downloading': return base + 'bg-sky-500/15 text-sky-400 border-sky-500/40';
+      default: return base + 'bg-surface2 text-mute border-border';
+    }
+  }
+
   statusLabel(o: Order): string {
     switch (o.status) {
       case 'queued': return 'В очереди';
@@ -113,33 +127,5 @@ export class DownloadsComponent implements OnInit, OnDestroy {
       case 'rejected': return 'Отклонено';
       default: return o.status;
     }
-  }
-
-  /** Заказ по событию ленты — для кнопок «Смотреть»/статуса. */
-  orderOf(ev: ActivityEvent): Order | undefined {
-    return this.orders().find((o) => o.titleId === ev.titleId && o.status === 'ready');
-  }
-
-  /** Иконка и подпись события ленты. */
-  eventMeta(ev: ActivityEvent): { icon: string; label: string } {
-    switch (ev.type) {
-      case 'watch': return { icon: '▶', label: 'Смотрел' };
-      case 'order': return { icon: '⬇️', label: 'Заказал' };
-      case 'favorite': return { icon: '❤️', label: 'В избранное' };
-      case 'magnet': return { icon: '🧲', label: 'Скачал magnet' };
-      default: return { icon: '•', label: ev.type };
-    }
-  }
-
-  /** Читаемая дата события. */
-  fmtEventTime(iso: string): string {
-    if (!iso) return '';
-    const d = new Date(iso);
-    if (isNaN(d.getTime())) return '';
-    const diff = Date.now() - d.getTime();
-    if (diff < 60_000) return 'только что';
-    if (diff < 3600_000) return `${Math.floor(diff / 60_000)} мин назад`;
-    if (diff < 86400_000) return `${Math.floor(diff / 3600_000)} ч назад`;
-    return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
   }
 }

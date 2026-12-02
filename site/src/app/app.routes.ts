@@ -37,6 +37,11 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/downloads/downloads').then((m) => m.DownloadsComponent),
   },
   {
+    // «Недавние» — только лента действий; загрузки живут на /downloads.
+    path: 'activity',
+    loadComponent: () => import('./pages/activity/activity').then((m) => m.ActivityComponent),
+  },
+  {
     // Страница просмотра: серия живёт в ?episode=N, поэтому перезагрузка
     // возвращает в тот же эпизод, а уход — на «Недавние», а не обратно в плеер.
     path: 'watch/:id',

@@ -1,0 +1,46 @@
+<main class="max-w-5xl mx-auto px-4 sm:px-6 py-10">
+  <h1 class="text-2xl sm:text-3xl font-bold mb-2">Недавние</h1>
+  <p class="text-sm text-mute mb-8">
+    Что вы смотрели, заказывали и добавляли в избранное. Загрузки со статусами — на странице
+    <a routerLink="/downloads" class="text-neon-rose hover:underline">«Загрузки»</a>.
+  </p>
+
+  @if (loading()) {
+    <div class="text-sm text-mute">Загрузка…</div>
+  } @else if (groups().length === 0) {
+    <div class="rounded-2xl bg-surface border border-border p-8 text-center">
+      <div class="text-3xl mb-2">🕘</div>
+      <p class="text-mute mb-1">Здесь пока пусто.</p>
+      <p class="text-sm text-mute">Откройте любой тайтл — смотрите, заказывайте, добавляйте в избранное, и история появится тут.</p>
+    </div>
+  } @else {
+    @for (g of groups(); track g.key) {
+      <section class="mb-8">
+        <h2 class="text-xs font-semibold uppercase tracking-wide text-mute mb-2.5">{{ g.label }}</h2>
+        <div class="rounded-2xl bg-surface border border-border divide-y divide-border/60 overflow-hidden">
+          @for (ev of g.events; track ev.createdAt + ev.titleId + ev.type) {
+            @let m = meta(ev);
+            <div class="flex items-center gap-3 px-4 py-3">
+              <span class="w-8 h-8 shrink-0 rounded-lg bg-surface2 border border-border flex items-center justify-center text-[13px]">{{ m.icon }}</span>
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-x-2 text-sm">
+                  <span class="text-[11px] font-semibold text-neon-violet shrink-0">{{ m.label }}</span>
+                  <a [routerLink]="['/title', ev.titleId]" class="font-medium truncate hover:text-neon-rose transition">
+                    {{ ev.detail || ev.titleId }}
+                  </a>
+                </div>
+              </div>
+              <span class="text-[11px] text-mute shrink-0 tabular-nums">{{ fmtTime(ev.createdAt) }}</span>
+              @if (ev.order) {
+                <a [routerLink]="['/watch', ev.order.id]"
+                   class="shrink-0 px-3 py-1.5 rounded-full bg-neon-rose/15 text-neon-rose border border-neon-rose/40 text-[11px] font-semibold hover:bg-neon-rose/10 transition">
+                  ▶ Смотреть
+                </a>
+              }
+            </div>
+          }
+        </div>
+      </section>
+    }
+  }
+</main>
