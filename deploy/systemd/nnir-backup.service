@@ -1,0 +1,10 @@
+[Unit]
+Description=NNIR backup (pg_dump + artifacts)
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/nnir
+EnvironmentFile=-/etc/nnir.env
+Environment=BACKUP_DIR=/srv/nnir/backups
+ExecStart=/opt/nnir/deploy/scripts/backup.sh ${BACKUP_DIR}

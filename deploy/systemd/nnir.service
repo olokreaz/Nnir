@@ -1,0 +1,21 @@
+# Автозапуск стенда при загрузке. Работает и для общего compose, и для
+# разнесённого: поменяйте COMPOSE_FILE в /etc/nnir.env (см. deploy/README.md).
+[Unit]
+Description=NNIR stand (docker compose)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/nnir
+EnvironmentFile=-/etc/nnir.env
+Environment=COMPOSE_FILE=docker-compose.yml
+# Поднимаем без сборки: образы уже готовы (CI или docker load).
+ExecStart=/usr/bin/docker compose -f ${COMPOSE_FILE} up -d --no-build
+ExecStop=/usr/bin/docker compose -f ${COMPOSE_FILE} down
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target

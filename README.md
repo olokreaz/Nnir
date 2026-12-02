@@ -641,7 +641,9 @@ docker compose run --rm -v it_api-data:/legacy:ro data \
 отдельный (слабый) хост: `deploy/storage` (postgres + data, только готовые
 образы, bind-монтирования) и `deploy/edge` (api + web + redis + nginx с
 шаблоном апстримов). Пока всё на одной машине — используется общий
-`docker-compose.yml`. Подробности и порядок переезда: `deploy/README.md`.
+`docker-compose.yml`. Подробности и порядок переезда: `deploy/README.md`,
+план «до прода» (CI, бэкапы, инструменты, чего избегать): `deploy/PROD.md`.
+Быстрые команды: `make help`.
 
 ### Запуск
 
