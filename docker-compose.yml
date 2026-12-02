@@ -89,6 +89,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       # Куда ходить за данными и каким секретом подтверждаться.
       NNIR_DATA_URL: http://data:8100
+      # Своя база мозга (шаг 4 разделения): избранное, комментарии, прогресс, лента.
+      NNIR_CORE_DB_URL: postgres://${NNIR_PG_USER:-nnir}:${NNIR_PG_PASSWORD:-nnir}@postgres:5432/${NNIR_PG_DB:-nnir}?sslmode=disable
+      NNIR_COOKIE: ${NNIR_COOKIE:-nnir_token}
       NNIR_DATA_TOKEN: ${NNIR_DATA_TOKEN:-nnir-dev-token}
       # Часовой пояс для ночного наполнения: «в 3–4 часа» — это локальное время.
       TZ: ${TZ:-Europe/Moscow}

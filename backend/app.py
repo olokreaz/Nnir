@@ -34,6 +34,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+import core_db
 import data_client as DATA
 from trackers import search_all_trackers
 from omdb import OMDB_API, TITLE_MAP
@@ -1763,6 +1764,246 @@ async def startup() -> None:
     if DISCOVER_ENABLED:
         _main_loop.create_task(_nightly_discovery())
     log.info("мозг запущен: data=%s redis=%s", os.environ.get("NNIR_DATA_URL"), bool(REDIS_URL))
+
+
+
+# ------------------- Свой домен: избранное, комментарии, прогресс ------------ #
+#
+# Шаг 4 разделения (docs/ARCH-SPLIT.md): эти таблицы принадлежат мозгу, он читает
+# и пишет их сам через asyncpg, без похода в data. Ответы повторяют прежний
+# контракт один в один, поэтому фронт и nginx трогать не пришлось — поменялся
+# только upstream.
+
+COOKIE_NAME = os.environ.get("NNIR_COOKIE", "nnir_token")
+
+
+def _iso(dt) -> str:
+    """Время в ISO-8601 с Z — как отдавал data (nowISO)."""
+    if dt is None:
+        return ""
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _token(request: Request) -> str:
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        tok = auth[7:].strip()
+        if tok:
+            return tok
+    return (request.cookies.get(COOKIE_NAME) or "").strip()
+
+
+async def _session_user(request: Request) -> dict:
+    if not core_db.available():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "База мозга не подключена")
+    user = await core_db.user_by_token(_token(request))
+    if user is None:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "Требуется авторизация (Bearer-токен или cookie сессии).",
+        )
+    if user.get("banned"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Аккаунт заблокирован администратором.")
+    return user
+
+
+@app.get("/api/favorites")
+async def favorites(request: Request) -> dict:
+    user = await _session_user(request)
+    async with (await core_db.pool()).acquire() as con:
+        rows = await con.fetch(
+            "SELECT title_id FROM favorites WHERE user_id = $1 ORDER BY created_at DESC",
+            user["id"],
+        )
+    return {"ids": [r["title_id"] for r in rows]}
+
+
+@app.post("/api/titles/{title_id}/like")
+async def like(title_id: str, request: Request) -> dict:
+    user = await _session_user(request)
+    # Лайкать можно и внешний тайтл (tt…/shi… из поиска), поэтому проверяем обе таблицы.
+    if not await core_db.title_exists(title_id) and not await core_db.external_title_exists(title_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
+    async with (await core_db.pool()).acquire() as con:
+        async with con.transaction():
+            was = await con.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM favorites WHERE user_id=$1 AND title_id=$2)",
+                user["id"],
+                title_id,
+            )
+            if was:
+                await con.execute(
+                    "DELETE FROM favorites WHERE user_id=$1 AND title_id=$2", user["id"], title_id
+                )
+            else:
+                await con.execute(
+                    "INSERT INTO favorites (user_id, title_id, created_at) VALUES ($1,$2,now())",
+                    user["id"],
+                    title_id,
+                )
+            likes = await con.fetchval("SELECT COUNT(*) FROM favorites WHERE title_id=$1", title_id)
+    if not was:
+        await core_db.log_activity(user["id"], "favorite", title_id, "")
+    return {"liked": not was, "likes": likes}
+
+
+@app.get("/api/comments")
+async def comments(title: str = "") -> list[dict]:
+    if not core_db.available():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "База мозга не подключена")
+    title = title.strip()
+    q = (
+        "SELECT id, title_id, author_id, author_name, author_color, text, created_at, likes"
+        " FROM comments"
+    )
+    args: list = []
+    if title:
+        q += " WHERE title_id = $1"
+        args.append(title)
+    q += " ORDER BY created_at DESC"
+    async with (await core_db.pool()).acquire() as con:
+        rows = await con.fetch(q, *args)
+    return [
+        {
+            "id": r["id"],
+            "titleId": r["title_id"],
+            "authorId": r["author_id"],
+            "authorName": r["author_name"],
+            "authorColor": r["author_color"],
+            "text": r["text"],
+            "createdAt": _iso(r["created_at"]),
+            "likes": r["likes"],
+        }
+        for r in rows
+    ]
+
+
+@app.post("/api/comments")
+async def add_comment(request: Request, title_id: str = Query("")) -> dict:
+    user = await _session_user(request)
+    title_id = title_id.strip()
+    if not title_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Нужен параметр ?title_id=")
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Ожидается JSON: text")
+    text = (payload.get("text") or "").strip()
+    if not text or len(text) > 1000:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Комментарий: от 1 до 1000 символов")
+    if not await core_db.title_exists(title_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
+    cid = "c-" + secrets.token_hex(4)
+    async with (await core_db.pool()).acquire() as con:
+        await con.execute(
+            "INSERT INTO comments (id, title_id, author_id, author_name, author_color, text, created_at, likes)"
+            " VALUES ($1,$2,$3,$4,$5,$6,now(),0)",
+            cid,
+            title_id,
+            user["id"],
+            user["name"],
+            user["avatar_color"],
+            text,
+        )
+    return {
+        "id": cid,
+        "titleId": title_id,
+        "authorId": user["id"],
+        "authorName": user["name"],
+        "authorColor": user["avatar_color"],
+        "text": text,
+        "createdAt": _iso(datetime.now(timezone.utc)),
+        "likes": 0,
+    }
+
+
+@app.get("/api/watch")
+async def watch_list(request: Request) -> list[dict]:
+    user = await _session_user(request)
+    async with (await core_db.pool()).acquire() as con:
+        rows = await con.fetch(
+            "SELECT title_id, progress, episode, position, duration, updated_at"
+            " FROM watch_progress WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 8",
+            user["id"],
+        )
+    return [
+        {
+            "titleId": r["title_id"],
+            "progress": r["progress"],
+            "episode": r["episode"],
+            "position": r["position"],
+            "duration": r["duration"],
+            "updatedAt": _iso(r["updated_at"]),
+        }
+        for r in rows
+    ]
+
+
+@app.post("/api/watch")
+async def watch_save(request: Request) -> dict:
+    user = await _session_user(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Ожидается JSON: titleId, progress, episode, position, duration",
+        )
+    title_id = (body.get("titleId") or "").strip()
+    progress = int(body.get("progress") or 0)
+    episode = int(body.get("episode") or 0)
+    position = int(body.get("position") or 0)
+    duration = int(body.get("duration") or 0)
+    if progress < 0 or progress > 100 or episode < 1 or position < 0 or duration < 0:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Некорректные значения прогресса")
+    if not await core_db.title_exists(title_id) and not await core_db.external_title_exists(title_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
+    async with (await core_db.pool()).acquire() as con:
+        await con.execute(
+            "INSERT INTO watch_progress (user_id, title_id, progress, episode, position, duration, updated_at)"
+            " VALUES ($1,$2,$3,$4,$5,$6,now())"
+            " ON CONFLICT (user_id, title_id) DO UPDATE SET progress = EXCLUDED.progress,"
+            " episode = EXCLUDED.episode, position = EXCLUDED.position,"
+            " duration = EXCLUDED.duration, updated_at = now()",
+            user["id"],
+            title_id,
+            progress,
+            episode,
+            position,
+            duration,
+        )
+    await core_db.log_activity(user["id"], "watch", title_id, "")
+    return {"ok": True}
+
+
+@app.get("/api/activity")
+async def activity_list(request: Request) -> list[dict]:
+    user = await _session_user(request)
+    async with (await core_db.pool()).acquire() as con:
+        rows = await con.fetch(
+            "SELECT type, title_id, detail, created_at FROM activity"
+            " WHERE user_id = $1 ORDER BY created_at DESC, id DESC LIMIT 50",
+            user["id"],
+        )
+    return [
+        {"type": r["type"], "titleId": r["title_id"], "detail": r["detail"], "createdAt": _iso(r["created_at"])}
+        for r in rows
+    ]
+
+
+@app.post("/api/activity")
+async def activity_log(request: Request) -> dict:
+    user = await _session_user(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Ожидается JSON: type, titleId, detail")
+    kind = body.get("type") or ""
+    if kind not in ("watch", "order", "favorite", "magnet"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "type: watch|order|favorite|magnet")
+    detail = (body.get("detail") or "")[:120]
+    await core_db.log_activity(user["id"], kind, body.get("titleId") or "", detail)
+    return {"ok": True}
 
 
 if __name__ == "__main__":
