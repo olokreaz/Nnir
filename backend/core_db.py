@@ -11,8 +11,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+from datetime import timezone
 from typing import Any
 
 import asyncpg
@@ -146,3 +148,64 @@ async def create_session(token: str, user_id: str) -> None:
 async def delete_session(token: str) -> None:
     async with (await pool()).acquire() as con:
         await con.execute("DELETE FROM sessions WHERE token = $1", token)
+
+
+async def titles() -> list[dict[str, Any]]:
+    """Каталог из nnir_core в форме, которую отдавал data (/internal/titles).
+
+    Мозг читает его сам: каталог — его домен, а data не должна возить 430 КБ
+    JSON на каждый запрос.
+    """
+    async with (await pool()).acquire() as con:
+        rows = await con.fetch(
+            """
+            SELECT t.id, t.title, t.year, t.genre, t.rating, t.category, t.description,
+                   t.poster, t.duration, t.seasons, t.added_at, t.cast_list, t.tags,
+                   t.awards, t.stills, t.ai_summary, t.featured,
+                   COALESCE(f.cnt, 0) AS likes
+            FROM titles t
+            LEFT JOIN (SELECT title_id, COUNT(*) AS cnt FROM favorites GROUP BY title_id) f
+                   ON f.title_id = t.id
+            ORDER BY lower(t.title)
+            """
+        )
+    return [_title_dto(r) for r in rows]
+
+
+def _json_list(value) -> list:
+    if value in (None, "", b""):
+        return []
+    if isinstance(value, (list, dict)):
+        return value
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return []
+
+
+def _title_dto(r) -> dict[str, Any]:
+    dto: dict[str, Any] = {
+        "id": r["id"],
+        "title": r["title"],
+        "year": r["year"],
+        "genre": r["genre"] or "",
+        "rating": float(r["rating"] or 0),
+        "category": r["category"] or "",
+        "description": r["description"] or "",
+        "poster": r["poster"] or "",
+        "likes": int(r["likes"] or 0),
+        "addedAt": r["added_at"].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if r["added_at"]
+        else "",
+        "cast": _json_list(r["cast_list"]),
+        "tags": _json_list(r["tags"]),
+        "awards": _json_list(r["awards"]),
+        "stills": _json_list(r["stills"]),
+        "aiSummary": r["ai_summary"],
+        "featured": bool(r["featured"]),
+    }
+    if r["duration"] is not None:
+        dto["duration"] = r["duration"]
+    if r["seasons"] is not None:
+        dto["seasons"] = r["seasons"]
+    return dto

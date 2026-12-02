@@ -91,23 +91,29 @@ _titles_lock = threading.Lock()
 
 
 def titles_cached() -> list[dict]:
-    """Каталог из data с коротким кешем и запасной копией на случай падения data."""
-    global _titles_cache
-    now = time.time()
+    """Каталог из кеша, который обновляет фоновая задача.
+
+    Читать базу прямо здесь нельзя: большинство обработчиков синхронные и
+    выполняются в threadpool, где нет своего event loop. Поэтому каталог
+    обновляет async-задача, а здесь — только чтение готового снимка.
+    """
     with _titles_lock:
-        if _titles_cache and now - _titles_cache[0] < TITLES_CACHE_TTL_S:
+        if _titles_cache:
             return _titles_cache[1]
-    try:
-        rows = DATA.titles()
-    except DATA.DataError:
-        with _titles_lock:
-            if _titles_cache:
-                log.warning("data недоступна — отдаю каталог из кеша (%.0f с)", now - _titles_cache[0])
-                return _titles_cache[1]
-        raise
-    with _titles_lock:
-        _titles_cache = (now, rows)
-    return rows
+    return []
+
+
+async def _titles_refresher() -> None:
+    """Держит снимок каталога свежим: своя база, 20 секунд, без похода в data."""
+    global _titles_cache
+    while True:
+        try:
+            rows = await core_db.titles()
+            with _titles_lock:
+                _titles_cache = (time.time(), rows)
+        except Exception as exc:  # noqa: BLE001 — база может быть недоступна
+            log.warning("каталог: обновление снимка не удалось (%s)", exc)
+        await asyncio.sleep(TITLES_CACHE_TTL_S)
 
 DISCOVER_MAX_NEW = int(os.environ.get("NNIR_DISCOVER_MAX", "60") or 60)
 DISCOVER_MIN_YEAR = int(os.environ.get("NNIR_DISCOVER_MIN_YEAR", "1950") or 1950)
@@ -1757,6 +1763,18 @@ def health() -> dict:
 async def startup() -> None:
     global _main_loop
     _main_loop = asyncio.get_event_loop()
+    # Прогреваем снимок каталога и держим его свежим: /api/titles, жанры и
+    # поиск читают память, в базу ходит только эта задача.
+    if core_db.available():
+        try:
+            rows = await core_db.titles()
+            global _titles_cache
+            with _titles_lock:
+                _titles_cache = (time.time(), rows)
+            log.info("каталог: снимок загружен (%d тайтлов)", len(rows))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("каталог: первый снимок не удался (%s)", exc)
+        _main_loop.create_task(_titles_refresher())
     if not DATA.alive():
         log.warning("data-сервис недоступен по %s — проверьте NNIR_DATA_URL/NNIR_DATA_TOKEN",
                     os.environ.get("NNIR_DATA_URL"))

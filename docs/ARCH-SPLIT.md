@@ -103,9 +103,15 @@ GET  /internal/capabilities          свободное место, лимит �
   таблицу, только если мозг недоступен;
 - стриминг — сделано: заказ для плеера собирается из `download_tasks` +
   `media_files` (`db.Tasks.OrderByID`), общая `orders` больше не читается;
+- каталог — сделано: мозг читает `titles` из `nnir_core` сам (снимок в памяти,
+  обновление раз в 20 с), `/internal/titles` у data больше не используется;
 - осталось: `webcopy`/`upload`/`DELETE` админки перевести на задачи, после чего
   вырезать из data CRUD (titles, users, orders, favorites, comments,
   watch_progress, activity) и убрать `NNIR_DATABASE_URL` из его окружения.
+
+Отдельно исправлено в nginx: апстримы заданы переменными с `resolver 127.0.0.11`,
+а не блоками `upstream`. Раньше адрес контейнера запоминался на старте, и после
+`docker compose up -d api` страница тайтла отдавала 502 до перезапуска nginx.
 
 Важно: nginx читает смонтированный `nginx.conf` при старте, поэтому после правки
 конфига нужен `docker exec nnir-nginx nginx -s reload`. `docker compose up -d`
