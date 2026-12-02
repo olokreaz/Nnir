@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/olokreaz/nnir/data/internal/media"
+
 	"github.com/olokreaz/nnir/data/internal/db"
 )
 
@@ -73,8 +75,10 @@ func (s *Server) scheduleOrderMedia(r *http.Request, o *db.Order) {
 	files := s.orderFiles(o)
 	for _, f := range files {
 		_ = s.store.EnqueueJob(r.Context(), "preview", o.ID, f.Rel, f.Episode)
-		_ = s.store.EnqueueJob(r.Context(), "webcopy", o.ID, f.Rel, f.Episode)
-		if s.cfg.HLSEnabled {
+		if media.NeedWebCopy(r.Context(), s.paths, f.Rel) {
+			_ = s.store.EnqueueJob(r.Context(), "webcopy", o.ID, f.Rel, f.Episode)
+		}
+		if s.cfg.HLSEnabled && media.NeedHLS(r.Context(), s.paths, f.Rel) {
 			_ = s.store.EnqueueJob(r.Context(), "hls", o.ID, f.Rel, f.Episode)
 		}
 	}

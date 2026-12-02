@@ -93,8 +93,13 @@ func EnsureWebCopy(ctx context.Context, p Paths, source string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if audioOK[info.Audio] {
-		return "", nil // звук уже совместим — отдаём оригинал
+	if info.Audio == "" || audioOK[info.Audio] {
+		return "", nil // звука нет или он совместим — отдаём оригинал
+	}
+	if !videoOK[info.Video] {
+		// Видео (HEVC и пр.) браузер не декодирует вообще — копия не поможет,
+		// такой файл играется через HLS (см. EnsureHLS).
+		return "", nil
 	}
 	out := WebCopyPath(source)
 	srcInfo, err := os.Stat(source)
@@ -106,16 +111,9 @@ func EnsureWebCopy(ctx context.Context, p Paths, source string) (string, error) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Hour)
 	defer cancel()
-	videoCodec := "copy"
-	if !videoOK[info.Video] {
-		videoCodec = "libx264"
-	}
 	args := []string{"-y", "-v", "error", "-i", source, "-map", "0:v:0", "-map", "0:a:0?",
-		"-c:v", videoCodec}
-	if videoCodec == "libx264" {
-		args = append(args, "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p")
-	}
-	args = append(args, "-c:a", "aac", "-ac", "2", "-b:a", "192k", "-movflags", "+faststart", out)
+		"-c:v", "copy", "-c:a", "aac", "-ac", "2", "-b:a", "192k",
+		"-movflags", "+faststart", out}
 	if err := exec.CommandContext(ctx, p.FFmpeg, args...).Run(); err != nil {
 		os.Remove(out) //nolint:errcheck // битую копию не оставляем
 		return "", fmt.Errorf("ffmpeg веб-копия: %w", err)
@@ -175,4 +173,22 @@ func RemuxMp4(ctx context.Context, p Paths, source string) (string, error) {
 		return "", err
 	}
 	return out, nil
+}
+
+// NeedHLS — файл нельзя отдать прогрессивно (видео-кодек не браузерный).
+func NeedHLS(ctx context.Context, p Paths, source string) bool {
+	info, err := Probe(ctx, p.FFprobe, source)
+	if err != nil {
+		return true // не смогли прочитать — пусть соберётся, хуже не будет
+	}
+	return !videoOK[info.Video]
+}
+
+// NeedWebCopy — звук не браузерный (AC-3/DTS), нужна AAC-копия.
+func NeedWebCopy(ctx context.Context, p Paths, source string) bool {
+	info, err := Probe(ctx, p.FFprobe, source)
+	if err != nil {
+		return true
+	}
+	return info.Audio != "" && !audioOK[info.Audio]
 }

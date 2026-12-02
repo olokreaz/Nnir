@@ -26,6 +26,8 @@ export interface Order {
   files?: { name: string; size: number; season?: number; episode?: number; label?: string }[];
   /** Текущая серия в плеере (для сериалов). */
   curEpisode?: number;
+  /** Что data уже собрала: { episodes: { "1": { hls, webcopy } } }. */
+  mediaInfo?: { episodes?: Record<string, { hls?: string; webcopy?: string }> };
 }
 
 /** Одна альтернативная раздача (magnet) из трекерного поиска. */

@@ -264,11 +264,15 @@ func (w *Worker) finalize(ctx context.Context, o *db.Order, work string) {
 		Preview: &previewRel, FilesRaw: &filesJSON,
 	})
 
-	// Медиа-задачи: превью серий, браузерная копия, HLS.
+	// Медиа-задачи по кодекам: AAC-копия нужна только для несовместимого
+	// звука, HLS — только для несовместимого видео (HEVC и пр.). Гонять
+	// перекодирование «на всякий случай» для каждого файла — часы впустую.
 	for _, ep := range episodesOrFile(episodes, target) {
 		_ = w.Store.EnqueueJob(ctx, "preview", o.ID, ep.Path, ep.Episode)
-		_ = w.Store.EnqueueJob(ctx, "webcopy", o.ID, ep.Path, ep.Episode)
-		if w.HLS {
+		if media.NeedWebCopy(ctx, w.Paths, ep.Path) {
+			_ = w.Store.EnqueueJob(ctx, "webcopy", o.ID, ep.Path, ep.Episode)
+		}
+		if w.HLS && media.NeedHLS(ctx, w.Paths, ep.Path) {
 			_ = w.Store.EnqueueJob(ctx, "hls", o.ID, ep.Path, ep.Episode)
 		}
 	}

@@ -71,7 +71,8 @@ func (i *Info) BrowserPlayable() bool {
 	if i == nil {
 		return false
 	}
-	if !videoOK[i.Video] || !audioOK[i.Audio] {
+	// Файл без звуковой дорожки тоже нормален: чинить нечего.
+	if !videoOK[i.Video] || (i.Audio != "" && !audioOK[i.Audio]) {
 		return false
 	}
 	return strings.Contains(i.Format, "mp4") || strings.Contains(i.Format, "webm") ||

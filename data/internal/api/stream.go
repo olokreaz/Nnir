@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -269,10 +270,50 @@ func (s *Server) hlsFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasSuffix(name, ".m3u8") {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			fail(w, http.StatusNotFound, "HLS ещё не собран")
+			return
+		}
+		// Токен пришёл в query — его нужно протащить в ссылки на сегменты,
+		// иначе hls.js запросит их без авторизации и получит 401. С cookie
+		// сессией ничего переписывать не надо.
+		if token := strings.TrimSpace(r.URL.Query().Get("token")); token != "" {
+			raw = rewritePlaylist(raw, token)
+		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-	} else {
-		w.Header().Set("Content-Type", "video/mp2t")
+		w.Header().Set("Cache-Control", "private, max-age=60")
+		_, _ = w.Write(raw)
+		return
 	}
+	w.Header().Set("Content-Type", "video/mp2t")
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	http.ServeFile(w, r, path)
+}
+
+// rewritePlaylist добавляет ?token=... к ссылкам на сегменты (и к EXT-X-MAP),
+// чтобы hls.js мог забрать их без Bearer-заголовка.
+func rewritePlaylist(raw []byte, token string) []byte {
+	suffix := "?token=" + url.QueryEscape(token)
+	lines := strings.Split(string(raw), "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#EXT-X-KEY") || strings.HasPrefix(trimmed, "#EXT-X-MAP") {
+			// URI внутри тега тоже нужен с токеном.
+			if idx := strings.Index(trimmed, "URI=\""); idx >= 0 {
+				rest := trimmed[idx+5:]
+				if end := strings.Index(rest, "\""); end >= 0 {
+					uri := rest[:end]
+					lines[i] = strings.Replace(line, uri, uri+suffix, 1)
+					continue
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		lines[i] = line + suffix
+	}
+	return []byte(strings.Join(lines, "\n"))
 }

@@ -1,4 +1,4 @@
-import { Component, CUSTOM_ELEMENTS_SCHEMA, EventEmitter, Input, Output } from '@angular/core';
+import { AfterViewInit, Component, CUSTOM_ELEMENTS_SCHEMA, ElementRef, EventEmitter, Input, Output, ViewChild } from '@angular/core';
 
 // Плеер VidStack тянет за собой ~200 КБ JS. Импорты держим здесь, а не в
 // main.ts: компонент подключается только при открытии видео (@defer), поэтому
@@ -22,6 +22,7 @@ import 'vidstack/player/layouts/default';
   styles: [':host { display: block; width: 100%; }'],
   template: `
     <media-player
+      #player
       [attr.src]="src"
       media-type="video"
       class="nnir-player"
@@ -45,7 +46,9 @@ import 'vidstack/player/layouts/default';
     </media-player>
   `,
 })
-export class VideoPlayerComponent {
+export class VideoPlayerComponent implements AfterViewInit {
+  @ViewChild('player', { static: true }) private playerRef?: ElementRef<HTMLElement>;
+
   @Input({ required: true }) src = '';
   @Input() poster = '';
   /** URL WebVTT с главами (пусто — глав нет, таймлайн обычный). */
@@ -53,6 +56,24 @@ export class VideoPlayerComponent {
     this.chaptersTracks = url ? [url] : [];
   }
   protected chaptersTracks: string[] = [];
+
+  /**
+   * Сборка VidStack по умолчанию тянет hls.js с jsDelivr — сайт не должен
+   * ходить в CDN. Отдаём провайдеру динамический импорт из своего бандла:
+   * hls.js подгружается только когда реально открыли HLS-файл.
+   */
+  ngAfterViewInit(): void {
+    const el = this.playerRef?.nativeElement;
+    if (!el) return;
+    el.addEventListener('provider-change', (event) => {
+      const provider = (event as CustomEvent).detail as
+        | { type?: string; library?: unknown }
+        | null;
+      if (provider && provider.type === 'hls') {
+        provider.library = () => import('hls.js').then((m) => m.default);
+      }
+    });
+  }
 
   @Output() timeUpdate = new EventEmitter<Event>();
   @Output() pause = new EventEmitter<Event>();

@@ -64,4 +64,14 @@ func TestBrowserPlayable(t *testing.T) {
 	if bad.BrowserPlayable() {
 		t.Fatal("hevc+ac3 не должен считаться совместимым")
 	}
+	// Файл без звуковой дорожки — частый случай у тестовых клипов и скринкастов:
+	// чинить нечего, аудио-копия не нужна.
+	silent := &Info{Video: "h264", Audio: "", Format: "mov,mp4"}
+	if !silent.BrowserPlayable() {
+		t.Fatal("h264 без звука должен играть напрямую")
+	}
+	// HEVC без звука — всё равно HLS.
+	if (&Info{Video: "hevc", Audio: "", Format: "mov,mp4"}).BrowserPlayable() {
+		t.Fatal("hevc без звука должен требовать HLS")
+	}
 }

@@ -139,7 +139,7 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     this.curEp.set(initialEp);
     this.resumePos.set(saved?.position ?? 0);
     this.resumePrompt.set(null);
-    const url = this.streamFor(o, initialEp);
+    const url = this.sourceFor(o, initialEp);
     // Позиция «смотрено» есть и не в самом конце (последние 5с = досмотрен) —
     // предложить продолжить, иначе сразу играть с начала.
     if (forcedEp === null && this.resumePos() > 3 && saved!.duration && this.resumePos() < saved!.duration - 5) {
@@ -182,6 +182,22 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     });
   }
 
+  /**
+   * HLS-плейлист серии, если data его собрала (несовместимый кодек: HEVC и т.п.).
+   * Токен кладём в query — data протащит его в ссылки на сегменты.
+   */
+  private hlsFor(o: Order, ep: number): string | null {
+    const path = o.mediaInfo?.episodes?.[String(ep)]?.hls;
+    if (!path) return null;
+    const t = this.tokens?.get?.() ?? null;
+    return t ? `${path}?token=${encodeURIComponent(t)}` : path;
+  }
+
+  /** Что отдавать плееру: HLS, если он готов, иначе прогрессивный файл. */
+  private sourceFor(o: Order, ep: number): string {
+    return this.hlsFor(o, ep) ?? this.streamFor(o, ep);
+  }
+
   /** URL текущей серии заказа (0 => первая; сервер вернёт filePath по умолчанию). */
   private streamFor(o: Order, ep: number): string {
     // streamUrl() добавляет ?token= только для localStorage-сессии. С
@@ -194,14 +210,14 @@ export class DownloadsComponent implements OnInit, OnDestroy {
   startOver(): void {
     this.resumePrompt.set(null);
     this.resumePos.set(0);
-    this.videoUrl.set(this.resumeVideoUrl || this.streamFor(this.playing()!, this.curEp()));
+    this.videoUrl.set(this.resumeVideoUrl || this.sourceFor(this.playing()!, this.curEp()));
   }
 
   /** Продолжить с сохранённой позиции (кнопка в оверлее). */
   resumePlay(): void {
     const pos = this.resumePrompt();
     this.resumePrompt.set(null);
-    this.videoUrl.set(this.resumeVideoUrl || this.streamFor(this.playing()!, this.curEp()));
+    this.videoUrl.set(this.resumeVideoUrl || this.sourceFor(this.playing()!, this.curEp()));
     this.resumePos.set(pos ?? 0);
   }
 
@@ -230,7 +246,7 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     this.curEp.set(ep);
     this.resumePos.set(0);
     this.resumePrompt.set(null);
-    this.videoUrl.set(this.streamFor(this.playing()!, ep));
+    this.videoUrl.set(this.sourceFor(this.playing()!, ep));
     this.applyPrefsDelayed();
     this.loadChapters(this.playing()!, ep);
   }
