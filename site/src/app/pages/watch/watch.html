@@ -33,7 +33,10 @@
   @if (notFound()) {
     <div class="relative z-10 flex-1 flex flex-col items-center justify-center gap-4 px-6 text-center">
       <p class="text-white/85">Заказ не найден или ещё не готов к просмотру.</p>
-      <a routerLink="/downloads" class="px-5 py-2.5 rounded-full bg-neon-rose text-white font-semibold">К загрузкам</a>
+      <div class="flex gap-2">
+        <a routerLink="/downloads" class="px-5 py-2.5 rounded-full bg-neon-rose text-white font-semibold">К загрузкам</a>
+        <a routerLink="/auth" class="px-5 py-2.5 rounded-full bg-white/10 text-white/90 border border-white/20 font-semibold">Войти</a>
+      </div>
     </div>
   } @else if (videoError()) {
     <div class="relative z-10 flex-1 px-4 py-20 text-center text-rose-300">{{ videoError() }}</div>

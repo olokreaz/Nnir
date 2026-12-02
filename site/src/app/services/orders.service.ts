@@ -4,7 +4,6 @@ import { Router } from '@angular/router';
 import { Observable, catchError, map, of, Subject, switchMap } from 'rxjs';
 import { AuthService, apiErrors } from './auth.service';
 import { TokenStore } from './token-store';
-import { isBrowserRuntime } from './browser-globals';
 import { TorrentResult } from '../models/title';
 
 /** Заказ на скачивание («Заказать»): статуc и поток жизни к плееру. */
@@ -76,10 +75,9 @@ export class OrdersService {
     return this.auth.whenReady().pipe(
       switchMap((u) => {
         if (!u) {
-          // Редирект только в браузере: на серверном рендере сессии нет, и
-          // router.navigate во время SSR превращалось в 302 — обновление
-          // /watch/{id} выкидывало на /auth даже у вошедшего пользователя.
-          if (isBrowserRuntime) this.router.navigate(['/auth']);
+          // Никаких редиректов: заказы нужны и на публичной главной (ленты
+          // «продолжить просмотр» / «смотреть сейчас»). Страницы, которым
+          // нужен вход, показывают своё приглашение сами.
           return of([]);
         }
         return this.http.get<Order[]>('/api/orders').pipe(apiErrors());

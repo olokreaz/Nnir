@@ -64,6 +64,33 @@ func (s *Server) orderFilePath(o *db.Order, episode int) (string, error) {
 	if path == "" {
 		path = o.FilePath
 	}
+	// Путь мог устареть (remux mkv→mp4 удалил оригинал) — пробуем то же имя с
+	// другим контейнером и первый живой файл заказа, прежде чем отдавать 404.
+	if path != "" {
+		if _, err := os.Stat(path); err != nil {
+			alt := ""
+			switch strings.ToLower(filepath.Ext(path)) {
+			case ".mkv":
+				alt = strings.TrimSuffix(path, filepath.Ext(path)) + ".mp4"
+			case ".mp4":
+				alt = strings.TrimSuffix(path, filepath.Ext(path)) + ".mkv"
+			}
+			if alt != "" {
+				if _, err := os.Stat(alt); err == nil {
+					path = alt
+				}
+			}
+			if _, err := os.Stat(path); err != nil {
+				for _, f := range files {
+					cand := filepath.Join(s.cfg.StreamsDir, filepath.FromSlash(f.Rel))
+					if _, err := os.Stat(cand); err == nil {
+						path = cand
+						break
+					}
+				}
+			}
+		}
+	}
 	if path == "" {
 		return "", os.ErrNotExist
 	}

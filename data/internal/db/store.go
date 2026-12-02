@@ -963,12 +963,16 @@ type Job struct {
 }
 
 func (s *Store) EnqueueJob(ctx context.Context, kind, orderID, file string, episode int) error {
+	// Ключ дедупликации — (kind, order, серия), а не путь: после remux mkv→mp4
+	// имя файла меняется, и раньше на один и тот же эпизод появлялись две задачи
+	// (одна падала на удалённом .mkv).
 	_, err := s.Pool.Exec(ctx, `
 		INSERT INTO media_jobs (kind, order_id, file, episode, status, created_at)
-		VALUES ($1,$2,$3,$4,'queued',now())
-		ON CONFLICT (kind, order_id, file) DO UPDATE SET
-			status = CASE WHEN media_jobs.status IN ('done','running') THEN media_jobs.status ELSE 'queued' END,
-			episode = EXCLUDED.episode`,
+		SELECT $1,$2,$3,$4,'queued',now()
+		WHERE NOT EXISTS (
+			SELECT 1 FROM media_jobs
+			WHERE kind = $1 AND order_id = $2 AND episode = $4
+		)`,
 		kind, orderID, file, episode)
 	return err
 }

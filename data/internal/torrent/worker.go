@@ -217,10 +217,14 @@ func (w *Worker) finalize(ctx context.Context, o *db.Order, work string) {
 	// Chromium не открывает Matroska в <video> — перекладываем в mp4 без
 	// перекодирования (быстрый remux).
 	if target != "" && filepath.Ext(target) == ".mkv" {
-		if mp4, err := media.RemuxMp4(ctx, w.Paths, target); err == nil {
-			_ = os.Remove(target)
+		// Старый путь запоминаем до подмены: иначе filterOut ищет уже новый
+		// файл, а удалённый .mkv остаётся в списке и попадает в files заказа
+		// с размером 0 — и плеер потом ищет несуществующий файл.
+		old := target
+		if mp4, err := media.RemuxMp4(ctx, w.Paths, old); err == nil {
+			_ = os.Remove(old)
 			target = mp4
-			videos = append([]string{mp4}, filterOut(videos, target)...)
+			videos = append([]string{mp4}, filterOut(videos, old)...)
 		} else {
 			w.Log.Warn("remux mkv→mp4 не удался", "order", o.ID, "err", err)
 		}

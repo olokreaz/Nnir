@@ -4,6 +4,7 @@ import { provideHttpClient, withFetch, withInterceptors } from '@angular/common/
 import { routes } from './app.routes';
 import { authInterceptor } from './services/auth.interceptor';
 import { ssrCookieInterceptor } from './services/ssr-cookie.interceptor';
+import { ssrApiOriginInterceptor } from './services/ssr-api-origin.interceptor';
 import { provideClientHydration, withHttpTransferCacheOptions } from '@angular/platform-browser';
 
 export const appConfig: ApplicationConfig = {
@@ -15,7 +16,7 @@ export const appConfig: ApplicationConfig = {
     // withFetch нужен для серверного рендера. Относительные /api/… на сервере
     // Angular разрешает против адреса входящего запроса, поэтому URL одинаковый
     // в браузере и на сервере — иначе не сработает кеш ответов ниже.
-    provideHttpClient(withFetch(), withInterceptors([ssrCookieInterceptor, authInterceptor])),
+    provideHttpClient(withFetch(), withInterceptors([ssrApiOriginInterceptor, ssrCookieInterceptor, authInterceptor])),
     // Кеш HTTP-ответов серверного рендера: после гидратации браузер не повторяет
     // те же GET-запросы, а берёт данные из переданного состояния.
     // /api/* из кеша исключён: серверный рендер анонимный, и закешированный

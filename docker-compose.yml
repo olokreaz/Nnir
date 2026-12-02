@@ -40,6 +40,9 @@ services:
       NNIR_JOB_WORKERS: ${NNIR_JOB_WORKERS:-2}
       NNIR_LOG_LEVEL: ${NNIR_LOG_LEVEL:-info}
       TZ: ${TZ:-Europe/Moscow}
+    extra_hosts:
+      # data сам скачивает постеры; локальный DNS стенда режет image.tmdb.org.
+      - "image.tmdb.org:152.233.93.49"
     volumes:
       # Постеры, кадры, превью, HLS — артефакты data-сервиса.
       - media:/srv/media
@@ -50,6 +53,13 @@ services:
         condition: service_healthy
     expose:
       - "8100"
+    healthcheck:
+      # /internal/health закрыт X-Data-Token — без заголовка будет 403.
+      test: ["CMD-SHELL", "wget -q -O /dev/null --header='X-Data-Token: ${NNIR_DATA_TOKEN:-nnir-dev-token}' http://127.0.0.1:8100/internal/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     restart: unless-stopped
 
   # --- backend: «мозг» — TMDB/КП/OMDB/Shikimori, торренты, ночное наполнение ---
@@ -88,6 +98,13 @@ services:
       - redis
     expose:
       - "8000"
+    healthcheck:
+      # Мозг отвечает /api/health всегда, даже если data недоступна.
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)\""]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     restart: unless-stopped
 
   web:
@@ -106,6 +123,12 @@ services:
       NODE_ENV: production
     depends_on:
       - api
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4000/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     restart: unless-stopped
 
   nginx:
@@ -122,6 +145,11 @@ services:
       - web
       - api
       - data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
 volumes:

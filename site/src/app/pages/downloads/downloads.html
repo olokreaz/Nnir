@@ -11,7 +11,10 @@
     <div class="rounded-2xl bg-surface border border-border p-8 text-center">
       <div class="text-3xl mb-2">⬇️</div>
       <p class="text-mute mb-1">Загрузок пока нет.</p>
-      <p class="text-sm text-mute">Откройте тайтл и нажмите «Смотреть» — заказ появится здесь.</p>
+      <p class="text-sm text-mute">
+        Откройте тайтл и нажмите «Смотреть» — заказ появится здесь.
+        Если вы ещё не входили, <a routerLink="/auth" class="text-neon-rose hover:underline">войдите</a>.
+      </p>
     </div>
   } @else {
     @if (active().length > 0) {

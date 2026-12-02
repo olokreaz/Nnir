@@ -51,12 +51,15 @@ func DetectEpisodes(files []string, streamsDir string) []EpisodeFile {
 	out := make([]EpisodeFile, 0, len(files))
 	for _, full := range files {
 		name := filepath.Base(full)
-		size := int64(0)
-		if info, err := os.Stat(full); err == nil {
-			size = info.Size()
+		// Файла может уже не быть: mkv переложили в mp4 и удалили оригинал.
+		// В заказ попадают только то, что реально лежит на диске, — иначе
+		// плеер получит путь в никуда.
+		info, err := os.Stat(full)
+		if err != nil {
+			continue
 		}
+		size := info.Size()
 		stem := strings.TrimSuffix(name, filepath.Ext(name))
-		lower := strings.ToLower(full)
 
 		season := 0
 		// Сезон из папки («Season 1» / «Сезон 1»), затем из имени.
@@ -85,7 +88,10 @@ func DetectEpisodes(files []string, streamsDir string) []EpisodeFile {
 		} else {
 			episode = bareEpisode(stem)
 			if episode == 0 {
-				episode = bareEpisode(lower)
+				// Только имя файла, а не полный путь: в пути есть каталоги
+				// вроде «Season 1/2» или временные «001», и их цифры раньше
+				// принимались за номер серии.
+				episode = bareEpisode(strings.ToLower(stem))
 			}
 		}
 
