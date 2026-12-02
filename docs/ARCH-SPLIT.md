@@ -101,9 +101,11 @@ GET  /internal/capabilities          свободное место, лимит �
 - сессии для стриминга — сделано: data спрашивает их у мозга
   (`GET /internal/session`, общий `X-Data-Token`) и падает обратно на свою
   таблицу, только если мозг недоступен;
-- осталось: стриминг читает `download_tasks`/`media_files` вместо `orders`, после
-  чего из data вырезается весь CRUD (titles, users, orders, favorites, comments,
-  watch_progress, activity).
+- стриминг — сделано: заказ для плеера собирается из `download_tasks` +
+  `media_files` (`db.Tasks.OrderByID`), общая `orders` больше не читается;
+- осталось: `webcopy`/`upload`/`DELETE` админки перевести на задачи, после чего
+  вырезать из data CRUD (titles, users, orders, favorites, comments,
+  watch_progress, activity) и убрать `NNIR_DATABASE_URL` из его окружения.
 
 Важно: nginx читает смонтированный `nginx.conf` при старте, поэтому после правки
 конфига нужен `docker exec nnir-nginx nginx -s reload`. `docker compose up -d`

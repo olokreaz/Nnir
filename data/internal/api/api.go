@@ -34,10 +34,17 @@ type JobStore interface {
 	EnqueueJob(ctx context.Context, kind, orderID, file string, episode int) error
 }
 
+// TaskReader — чтение заказа для стриминга. Реализуется и общей базой
+// (Store), и собственной базой data (db.Tasks → nnir_media).
+type TaskReader interface {
+	OrderByID(ctx context.Context, id string) (*db.Order, error)
+}
+
 type Server struct {
 	cfg     config.Config
 	store   *db.Store
 	jobs    JobStore
+	tasks   TaskReader
 	log     *slog.Logger
 	paths   media.Paths
 	torrent *torrent.RPC
@@ -60,6 +67,7 @@ func New(cfg config.Config, store *db.Store, log *slog.Logger) *Server {
 		cfg:   cfg,
 		store: store,
 		jobs:  store,
+		tasks: store,
 		log:   log,
 		paths: media.Paths{FFmpeg: cfg.FFmpegPath, FFprobe: cfg.FFprobePath, Streams: cfg.StreamsDir},
 		regcs: map[string]regCode{},
@@ -69,6 +77,9 @@ func New(cfg config.Config, store *db.Store, log *slog.Logger) *Server {
 
 // SetJobs переключает очередь работ на другую базу (шаг 9 разделения).
 func (s *Server) SetJobs(jobs JobStore) { s.jobs = jobs }
+
+// SetTasks переключает чтение заказов для стриминга на базу data (шаг 11).
+func (s *Server) SetTasks(tasks TaskReader) { s.tasks = tasks }
 
 // Handler собирает маршруты. Пути повторяют FastAPI-версию один в один.
 func (s *Server) Handler() http.Handler {

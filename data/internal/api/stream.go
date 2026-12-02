@@ -112,7 +112,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := orderRouteID(r.PathValue("id"))
-	o, err := s.store.OrderByID(r.Context(), id)
+	o, err := s.tasks.OrderByID(r.Context(), id)
 	if errors.Is(err, db.ErrNotFound) || (err == nil && o.UserID != u.ID) || (err == nil && o.Status != "ready") {
 		fail(w, http.StatusNotFound, "Заказ не найден")
 		return
@@ -218,7 +218,7 @@ func (s *Server) episodePreview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) orderByIDOwner(w http.ResponseWriter, r *http.Request, u *db.User, id string) *db.Order {
-	o, err := s.store.OrderByID(r.Context(), id)
+	o, err := s.tasks.OrderByID(r.Context(), id)
 	if errors.Is(err, db.ErrNotFound) || (err == nil && o.UserID != u.ID) || (err == nil && o.Status != "ready") {
 		fail(w, http.StatusNotFound, "Заказ не найден")
 		return nil

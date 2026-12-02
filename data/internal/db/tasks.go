@@ -180,3 +180,8 @@ func (j *Jobs) JobCounts(ctx context.Context) (int, int, int, error) {
 		  (SELECT COUNT(*) FROM media_jobs WHERE status='error')`).Scan(&queued, &running, &failed)
 	return queued, running, failed, err
 }
+
+// OrderByID — заказ для стриминга из собственной базы (шаг 11).
+func (t *Tasks) OrderByID(ctx context.Context, id string) (*Order, error) {
+	return t.Media.TaskByID(ctx, id)
+}

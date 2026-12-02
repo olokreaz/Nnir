@@ -73,6 +73,8 @@ func main() {
 	// скачиванием: воркер берёт задания оттуда, в core дублируется статус.
 	if store.Mirror != nil {
 		srv.SetJobs(db.NewJobs(pool, store.Mirror))
+		// Стриминг читает заказ из nnir_media, а не из общей orders.
+		srv.SetTasks(db.NewTasks(pool, store.Mirror))
 	}
 	mediaPaths := media.Paths{FFmpeg: cfg.FFmpegPath, FFprobe: cfg.FFprobePath, Streams: cfg.StreamsDir}
 

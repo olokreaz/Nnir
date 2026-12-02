@@ -13,10 +13,12 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -193,4 +195,60 @@ func (m *MediaStore) DeleteTask(ctx context.Context, id string) {
 	if _, err := m.Pool.Exec(ctx, `DELETE FROM download_tasks WHERE id = $1::text`, id); err != nil {
 		log.Printf("media-зеркало: задача %s не удалена: %v", id, err)
 	}
+}
+
+// TaskByID собирает заказ для стриминга из своей базы: download_tasks плюс
+// media_files. Форма совпадает с orders, чтобы stream.go не пришлось менять.
+func (m *MediaStore) TaskByID(ctx context.Context, id string) (*Order, error) {
+	var (
+		o        Order
+		filePath string
+		files    []byte
+	)
+	err := m.Pool.QueryRow(ctx, `
+		SELECT id, owner_id, title_hint, status, progress, file_path, file_size,
+		       preview, error, media_info, created_at, updated_at
+		FROM download_tasks WHERE id = $1::text`, id).
+		Scan(&o.ID, &o.UserID, &o.Title, &o.Status, &o.Progress, &filePath, &o.FileSize,
+			&o.Preview, &o.Error, &o.MediaInfo, &o.CreatedAt, &o.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	o.FilePath = filePath
+
+	// files[] в заказе — [{label, rel, size, episode}] с путями относительно
+	// /srv/streams; ровно это лежит в media_files.
+	rows, err := m.Pool.Query(ctx, `
+		SELECT rel, size, episode FROM media_files WHERE task_id = $1::text ORDER BY episode, rel`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type fileInfo struct {
+		Label   string `json:"label"`
+		Rel     string `json:"rel"`
+		Size    int64  `json:"size"`
+		Episode int    `json:"episode"`
+	}
+	list := []fileInfo{}
+	for rows.Next() {
+		var f fileInfo
+		if err := rows.Scan(&f.Rel, &f.Size, &f.Episode); err != nil {
+			return nil, err
+		}
+		f.Label = fmt.Sprintf("S01E%02d", f.Episode)
+		list = append(list, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(list) > 0 {
+		if files, err = json.Marshal(list); err == nil {
+			o.Files = files
+		}
+	}
+	return &o, nil
 }
