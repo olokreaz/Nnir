@@ -32,6 +32,9 @@ services:
     container_name: nnir-data
     environment:
       NNIR_DATABASE_URL: postgres://${NNIR_PG_USER:-nnir}:${NNIR_PG_PASSWORD:-nnir}@postgres:5432/${NNIR_PG_DB:-nnir}?sslmode=disable
+      # Своя база тяжёлых данных: задачи скачивания, файлы на диске, фоновые работы.
+      # Пока это зеркало (шаг 1 разделения), источник правды — общая база.
+      NNIR_MEDIA_DB_URL: postgres://${NNIR_PG_USER:-nnir}:${NNIR_PG_PASSWORD:-nnir}@postgres:5432/${NNIR_PG_MEDIA_DB:-nnir_media}?sslmode=disable
       # Общий секрет с backend: внутренние /internal/* закрыты им.
       NNIR_DATA_TOKEN: ${NNIR_DATA_TOKEN:-nnir-dev-token}
       NNIR_ADMIN_EMAIL: ${NNIR_ADMIN_EMAIL:-}

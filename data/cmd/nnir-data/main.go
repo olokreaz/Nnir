@@ -53,6 +53,21 @@ func main() {
 	log.Info("схема применена")
 
 	store := db.NewStore(pool)
+
+	// Зеркало тяжёлых данных в отдельной базе nnir_media (шаг 1 разделения).
+	// Пока это копия: ошибки зеркала не ломают основной путь.
+	if cfg.MediaDBURL != "" {
+		mstore, err := db.OpenMedia(ctx, cfg.MediaDBURL, 8)
+		if err != nil {
+			log.Error("nnir_media: зеркало не поднялось", "err", err)
+			os.Exit(1)
+		}
+		defer mstore.Pool.Close()
+		store.Mirror = mstore
+		log.Info("зеркало nnir_media включено")
+	} else {
+		log.Warn("NNIR_MEDIA_DB_URL не задан — зеркало nnir_media выключено")
+	}
 	srv := api.New(cfg, store, log)
 	mediaPaths := media.Paths{FFmpeg: cfg.FFmpegPath, FFprobe: cfg.FFprobePath, Streams: cfg.StreamsDir}
 

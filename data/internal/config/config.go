@@ -13,6 +13,7 @@ import (
 type Config struct {
 	Addr          string        // адрес HTTP-сервера
 	DatabaseURL   string        // postgres://user:pass@host:5432/nnir
+	MediaDBURL    string        // отдельная база nnir_media (пусто = зеркало выключено)
 	MediaDir      string        // корень артефактов (постеры, кадры, HLS)
 	StreamsDir    string        // куда скачиваются фильмы (файлы заказов)
 	InternalToken string        // общий секрет с backend (X-Data-Token)
@@ -75,6 +76,7 @@ func Load() (Config, error) {
 	cfg := Config{
 		Addr:          env("NNIR_DATA_ADDR", ":8100"),
 		DatabaseURL:   env("NNIR_DATABASE_URL", ""),
+		MediaDBURL:    env("NNIR_MEDIA_DB_URL", ""),
 		MediaDir:      env("NNIR_MEDIA_DIR", "/srv/media"),
 		StreamsDir:    env("NNIR_STREAMS", "/srv/streams"),
 		InternalToken: env("NNIR_DATA_TOKEN", ""),

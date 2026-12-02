@@ -15,6 +15,9 @@ var ErrNotFound = errors.New("не найдено")
 
 type Store struct {
 	Pool *pgxpool.Pool
+	// Mirror — база nnir_media: сюда дублируются задачи и фоновые работы.
+	// nil, если зеркало выключено (NNIR_MEDIA_DB_URL не задан).
+	Mirror *MediaStore
 }
 
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{Pool: pool} }
@@ -780,6 +783,11 @@ func (s *Store) CreateOrder(ctx context.Context, o *OrderInput) error {
 			COALESCE($15::bigint,0), COALESCE($16::jsonb,'[]'::jsonb), now(), now())`,
 		o.ID, o.UserID, o.TitleID, o.Title, o.Episode, o.Source, o.Magnet, status, o.Progress,
 		o.FilePath, o.FileSize, o.Preview, o.Error, rawOrNil(o.Alternatives), o.TorrentSize, jsonArgOrNil(files))
+	if err == nil {
+		// Зеркало в nnir_media: пока копия, источник правды — orders.
+		s.Mirror.CreateTask(ctx, o)
+		s.Mirror.SyncFiles(ctx, o.ID, files)
+	}
 	return err
 }
 
@@ -839,6 +847,8 @@ func (s *Store) UpdateOrder(ctx context.Context, id string, o *OrderInput) error
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	s.Mirror.PatchTask(ctx, id, o)
+	s.Mirror.SyncFiles(ctx, id, files)
 	return nil
 }
 
@@ -859,6 +869,9 @@ func nullableInt(v int) any {
 
 func (s *Store) DeleteOrder(ctx context.Context, id string) error {
 	_, err := s.Pool.Exec(ctx, `DELETE FROM orders WHERE id = $1`, id)
+	if err == nil && s.Mirror != nil {
+		s.Mirror.DeleteTask(ctx, id)
+	}
 	return err
 }
 
@@ -974,6 +987,9 @@ func (s *Store) EnqueueJob(ctx context.Context, kind, orderID, file string, epis
 			WHERE kind = $1 AND order_id = $2 AND episode = $4
 		)`,
 		kind, orderID, file, episode)
+	if err == nil {
+		s.Mirror.EnqueueJob(ctx, kind, orderID, file, episode)
+	}
 	return err
 }
 
