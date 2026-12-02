@@ -35,6 +35,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+import core_catalog as CAT
 import core_db
 import data_client as DATA
 import passwd_compat as PASSWD
@@ -201,15 +202,31 @@ def _token_of(request: Request) -> str:
     return (request.cookies.get(SESSION_COOKIE) or "").strip()
 
 
+def _user_dto(row: dict) -> dict:
+    """Сессия из nnir_core → форма, в которой её ждёт остальной код."""
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "email": row["email"],
+        "avatarColor": row.get("avatar_color") or "",
+        "isAdmin": bool(row.get("is_admin")),
+        "banned": bool(row.get("banned")),
+    }
+
+
 async def current_user(request: Request) -> dict:
     token = _token_of(request)
     if not token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED,
                             "Требуется авторизация (Bearer-токен или cookie сессии).")
-    user = await asyncio.to_thread(DATA.me, token)
-    if not user:
+    # Сессии — домен мозга: спрашиваем свою базу, а не data (её /api/auth/me
+    # снят вместе с остальным пользовательским доменом).
+    row = await core_db.user_by_token(token)
+    if not row:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Недействительный или истёкший токен.")
-    return user
+    if row.get("banned"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Аккаунт заблокирован администратором.")
+    return _user_dto(row)
 
 
 async def admin_user(request: Request) -> dict:
@@ -816,7 +833,7 @@ async def search_shikimori_with_cache(query: str) -> list[dict]:
 
 def get_external_title(imdb_id: str) -> dict | None:
     """Детальная внешнего тайтла из data (постер уже локальный)."""
-    ext = DATA.external_title(imdb_id)
+    ext = CAT.run_sync(lambda: CAT.external_title(imdb_id))
     if not ext:
         return None
     omdb = ext.get("omdb") or {}
@@ -928,7 +945,7 @@ def _omdb_by_params_sync(params: dict) -> dict | None:
 async def refresh_single(title_id: str) -> bool:
     """Обогатить один тайтл: TMDB → Кинопоиск → OMDB (+Wikidata) → Shikimori.
     Результат уходит в data одним upsert-ом (меняются только присланные поля)."""
-    row = DATA.title(title_id)
+    row = await CAT.title_row(title_id)
     if not row:
         return False
     category = row.get("category") or ""
@@ -990,8 +1007,8 @@ async def refresh_single(title_id: str) -> bool:
             "aiSummary": t.get("aiSummary"),
         })
     try:
-        DATA.upsert_titles([patch])
-    except DATA.DataError as e:
+        await CAT.upsert_titles([patch])
+    except Exception as e:  # noqa: BLE001 — база или данные могут подвести
         log.warning("не удалось обогатить %s: %s", title_id, e.message)
         return False
     return enriched
@@ -1013,7 +1030,7 @@ def _needs_refresh(titles: list[dict]) -> bool:
 
 async def refresh_all() -> dict:
     async with _omdb_refresh_lock:
-        titles = DATA.titles()
+        titles = await CAT.titles()
         cutoff = datetime.now(timezone.utc).timestamp() - OMDB_REFRESH_HOURS * 3600
         done = skipped = 0
         for t in titles:
@@ -1139,7 +1156,7 @@ async def omdb_refresh() -> dict:
 
 def _external_models() -> list[dict]:
     models: list[dict] = []
-    for row in DATA.external_titles():
+    for row in (CAT.run_sync(CAT.external_titles) or []):
         omdb = row.get("omdb") or {}
         poster = row.get("posterLocal") or ""
         if row["imdbId"].startswith("shi"):
@@ -1180,7 +1197,7 @@ async def search(q: str = "") -> list[dict]:
 
 @app.get("/api/titles/{title_id}")
 def get_title(title_id: str) -> dict:
-    row = DATA.title(title_id)
+    row = CAT.run_sync(lambda: CAT.title_row(title_id))
     if row is None:
         ext = get_external_title(title_id)
         if ext is not None:
@@ -1194,7 +1211,7 @@ def get_title(title_id: str) -> dict:
 
 
 async def _prewarm_similar(title_id: str) -> None:
-    row = DATA.title(title_id)
+    row = await CAT.title_row(title_id)
     if not row or not row.get("title"):
         return
     q = row["title"][:60]
@@ -1218,7 +1235,7 @@ def trigger_similar_lazy(title_id: str) -> None:
 
 @app.get("/api/titles/{title_id}/similar")
 async def similar(title_id: str) -> list[dict]:
-    row = DATA.title(title_id)
+    row = await CAT.title_row(title_id)
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
     local = [
@@ -1335,7 +1352,7 @@ def _title_season_raw(title_id: str) -> int | None:
     """Сезон внешнего тайтла из сырого Shikimori-json (english/name)."""
     if not title_id.startswith("shi"):
         return None
-    ext = DATA.external_title(title_id)
+    ext = CAT.run_sync(lambda: CAT.external_title(title_id))
     if not ext:
         return None
     raw = json.dumps(ext.get("omdb") or {}, ensure_ascii=False).lower()
@@ -1351,7 +1368,7 @@ def _title_season_raw(title_id: str) -> int | None:
 def _title_imdb_id(title_id: str | None) -> str:
     if not title_id:
         return ""
-    row = DATA.title(title_id)
+    row = CAT.run_sync(lambda: CAT.title_row(title_id))
     if not row:
         return ""
     return str((row.get("omdb") or {}).get("imdbID", ""))
@@ -1411,7 +1428,7 @@ async def torrents(q: str = "", title_id: str = "") -> list[dict]:
         if title_id.startswith("shi"):
             query, is_anime = tracker_query_for_title(title_id)
         else:
-            row = DATA.title(title_id)
+            row = await CAT.title_row(title_id)
             if row:
                 query = (row.get("title") or "").strip()
                 is_anime = (row.get("category") or "") == "anime"
@@ -1482,7 +1499,7 @@ async def order_torrent(body: OrderIn, request: Request) -> dict:
     """Заказ: ищем раздачу, создаём запись в data, качает уже data-воркер."""
     user = await current_user(request)
     title_id = body.title_id
-    row = DATA.title(title_id)
+    row = await CAT.title_row(title_id)
     if row is not None:
         run_title = row.get("title") or title_id
     else:
@@ -1613,10 +1630,10 @@ async def run_discovery(*, max_new: int | None = None, page_offset: int | None =
     offset = page_offset if page_offset is not None else 1 + (datetime.now().timetuple().tm_yday % 3)
 
     async with _discover_lock:
-        run_id = DATA.run_start()
+        run_id = await CAT.run_start()
         queries = DISC.available_queries()
         per_query = max(2, -(-limit // max(1, len(queries)))) if limit else 0
-        titles_now = DATA.titles()
+        titles_now = await CAT.titles()
         existing = {t["id"] for t in titles_now}
         seen_pairs = {((t.get("title") or "").strip().lower(), int(t.get("year") or 0)) for t in titles_now}
         found = added = skipped = 0
@@ -1631,7 +1648,7 @@ async def run_discovery(*, max_new: int | None = None, page_offset: int | None =
                 errors.append(f"{query['name']}: {type(exc).__name__}")
                 continue
             found += len(candidates)
-            seen = DATA.seen_list(query["source"])
+            seen = await CAT.seen_list(query["source"])
 
             for cand in candidates:
                 if added >= limit or (per_query and added - added_before >= per_query):
@@ -1648,12 +1665,12 @@ async def run_discovery(*, max_new: int | None = None, page_offset: int | None =
                     skipped += 1
                     continue
                 if not title or year < DISCOVER_MIN_YEAR:
-                    DATA.seen_put(query["source"], source_id, status="rejected", query=query["name"])
+                    await CAT.seen_put(query["source"], source_id, status="rejected", query=query["name"])
                     seen[source_id] = "rejected"
                     skipped += 1
                     continue
                 if (title.lower(), year) in seen_pairs:
-                    DATA.seen_put(query["source"], source_id, status="seen", query=query["name"])
+                    await CAT.seen_put(query["source"], source_id, status="seen", query=query["name"])
                     seen[source_id] = "seen"
                     skipped += 1
                     continue
@@ -1676,17 +1693,17 @@ async def run_discovery(*, max_new: int | None = None, page_offset: int | None =
                     "shikimoriId": str(cand.get("shikimori_id") or ""),
                 }
                 try:
-                    DATA.upsert_titles([item])
+                    await CAT.upsert_titles([item])
                 except DATA.DataError as e:
                     errors.append(f"{query['name']}: {e.message[:60]}")
                     continue
-                DATA.seen_put(query["source"], source_id, title_id=title_id, status="added", query=query["name"])
+                await CAT.seen_put(query["source"], source_id, title_id=title_id, status="added", query=query["name"])
                 seen[source_id] = "added"
                 seen_pairs.add((title.lower(), year))
                 added += 1
                 new_ids.append(title_id)
 
-            DATA.run_update(run_id, queries=len(queries), found=found, added=added,
+            await CAT.run_update(run_id, queries=len(queries), found=found, added=added,
                             skipped=skipped, errors="; ".join(errors)[:1000])
             await asyncio.sleep(0.4)
 
@@ -1698,7 +1715,7 @@ async def run_discovery(*, max_new: int | None = None, page_offset: int | None =
             except Exception:
                 continue
 
-        DATA.run_update(run_id, queries=len(queries), found=found, added=added, skipped=skipped,
+        await CAT.run_update(run_id, queries=len(queries), found=found, added=added, skipped=skipped,
                         errors="; ".join(errors)[:1000], finished_at=now_iso())
         return {"run": run_id, "queries": len(queries), "found": found, "added": added,
                 "skipped": skipped, "enriched": enriched, "page_offset": offset, "errors": errors}
@@ -1737,12 +1754,17 @@ async def discover_run(request: Request, limit: int = Query(default=0, ge=0, le=
 @app.get("/api/discover/status")
 def discover_status(request: Request) -> dict:
     token = _token_of(request)
-    user = DATA.me(token) if token else None
+    row = core_db.run_sync(lambda: core_db.user_by_token(token)) if token else None
+    user = _user_dto(row) if row else None
     if not user:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется авторизация.")
     if not user.get("isAdmin"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Нужны права администратора.")
-    return {"runs": DATA.runs(10), "seen": DATA.seen_stats(), "data": DATA.alive()}
+    return {
+        "runs": CAT.run_sync(lambda: CAT.runs(10)) or [],
+        "seen": CAT.run_sync(CAT.seen_stats) or {},
+        "data": DATA.alive(),
+    }
 
 
 # ------------------------------- Служебное -------------------------------- #

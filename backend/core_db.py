@@ -11,9 +11,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
+import threading
 from datetime import timezone
 from typing import Any
 
@@ -25,30 +27,62 @@ log = logging.getLogger("nnir.core")
 # чтобы не отдавать молча пустые данные.
 CORE_DSN = os.getenv("NNIR_CORE_DB_URL", "")
 
-_pool: asyncpg.Pool | None = None
+# Пул кешируется по event loop: asyncpg привязан к циклу, где создан, а у мозга
+# их два — главный (uvicorn) и фоновый (для синхронных обработчиков).
+_pools: dict[int, asyncpg.Pool] = {}
+_pools_lock = threading.Lock()
+
+_bg_loop: asyncio.AbstractEventLoop | None = None
+_bg_lock = threading.Lock()
 
 
 def available() -> bool:
     return bool(CORE_DSN)
 
 
+def _ensure_bg_loop() -> asyncio.AbstractEventLoop:
+    global _bg_loop
+    with _bg_lock:
+        if _bg_loop is None or _bg_loop.is_closed():
+            _bg_loop = asyncio.new_event_loop()
+            threading.Thread(
+                target=_bg_loop.run_forever, name="nnir-core-bg", daemon=True
+            ).start()
+        return _bg_loop
+
+
+def run_sync(coro_factory, timeout: float = 15.0):
+    """Выполнить корутину из синхронного кода.
+
+    Через отдельный фоновый цикл, а не через asyncio.run: обработчик может быть
+    вызван и из потока threadpool, и из самого event loop — оба случая безопасны.
+    """
+    loop = _ensure_bg_loop()
+    return asyncio.run_coroutine_threadsafe(coro_factory(), loop).result(timeout)
+
+
 async def pool() -> asyncpg.Pool:
-    global _pool
     if not CORE_DSN:
         raise RuntimeError("NNIR_CORE_DB_URL не задан")
-    if _pool is None:
-        _pool = await asyncpg.create_pool(
-            dsn=CORE_DSN, min_size=1, max_size=8, command_timeout=10
-        )
-        log.info("nnir_core: пул соединений создан")
-    return _pool
+    key = id(asyncio.get_running_loop())
+    existing = _pools.get(key)
+    if existing is not None:
+        return existing
+    with _pools_lock:
+        existing = _pools.get(key)
+        if existing is None:
+            existing = await asyncpg.create_pool(
+                dsn=CORE_DSN, min_size=1, max_size=8, command_timeout=15
+            )
+            _pools[key] = existing
+            log.info("nnir_core: пул соединений создан")
+    return existing
 
 
 async def close() -> None:
-    global _pool
-    if _pool is not None:
-        await _pool.close()
-        _pool = None
+    for p in list(_pools.values()):
+        await p.close()
+    _pools.clear()
 
 
 # ---------------------------------- Доступ ---------------------------------- #
