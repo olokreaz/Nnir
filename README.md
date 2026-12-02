@@ -538,84 +538,83 @@ magick montage.png -blur 0x9 -modulate 105,80,100 -virtual-pixel tile -distort S
 `-virtual-pixel tile` важен: без него `-rotate`/`-distort` оставляют по углам
 чёрные клинья, и фон выглядит обрезанным.
 
-## Разделение на три сервиса (data: Go + Postgres)
+## Три сервиса (site / backend / data)
 
-Сайт делится на три части с разной ответственностью:
+Сайт разделён на три независимые docker-сущности. У каждой свой образ, свой
+конфиг из окружения и никаких общих папок — их можно разнести по разным серверам.
 
 ```
-site     Angular SSR            только UI; /api/... — тот же контракт
-backend  FastAPI (Python)       «мозг»: TMDB/КП/OMDB/Shikimori, торренты,
-                                ночное наполнение, создание заказов
-data     Go + Postgres + ffmpeg авторизация, каталог, избранное/комментарии/
-                                прогресс/лента, заказы и их файлы, постеры,
-                                кадры, превью, стриминг (Range + HLS), главы
+site     Angular SSR (it-web)      только UI; /api/... — тот же контракт
+backend  FastAPI (it-api)          «мозг»: TMDB/Кинопоиск/OMDB/Shikimori,
+                                   торрент-трекеры, ночное наполнение,
+                                   создание заказов и модерация
+data     Go + Postgres (it-data)   авторизация, каталог, избранное/комментарии/
+                                   прогресс/лента, заказы и их файлы, постеры,
+                                   кадры, превью, стриминг (Range + HLS), главы,
+                                   загрузка торрентов (aria2) и ffmpeg
+postgres (it-postgres)             единственная база; в неё ходит только data
+redis    (it-redis)                кеши поиска и торрентов у «мозга»
+nginx    (it-nginx)                единственная точка входа (порт 8080)
 ```
 
-`data` — единственный владелец базы: в Postgres не ходит никто, кроме него.
-«Мозг» работает через внутренний HTTP-API `/internal/...` с общим секретом
-`X-Data-Token`; наружу эти маршруты закрыты nginx-ом (`/internal/ → 403`).
+Границы:
 
-### Что сделано (этап 1)
+- **data** — единственный владелец Postgres. Все доменные данные и файлы
+  (скачанные фильмы, постеры, превью, HLS) живут здесь; он же качает торренты
+  через aria2, собирает веб-копии и HLS через ffmpeg.
+- **backend** — stateless: ни базы, ни диска, ни aria2/ffmpeg. Ходит в data по
+  внутреннему HTTP (`/internal/...`) с общим секретом `NNIR_DATA_TOKEN`; наружу
+  эти маршруты закрыты nginx-ом (`/internal/ → 403`). Его можно поднять на
+  другом сервере, поменяв только `NNIR_DATA_URL`.
+- **site** — SSR-сервер, сам проксирует `/api` в nginx, поэтому серверный рендер
+  и браузер видят одинаковую маршрутизацию.
 
-- `data/` — сервис на Go (`net/http`, `pgx`), образ `golang:1.27-alpine` +
-  `ffmpeg`, миграции схемы на старте.
-  Публичные маршруты повторяют прежний контракт, фронт не меняется:
-  `/api/auth/*`, `/api/stream/{id}` (Range), `/api/stream/{id}/preview`,
-  `/api/stream/{id}/episode-preview`, `/api/stream/{id}/chapters[.vtt]`,
-  `/api/stream/{id}/hls/{ep}/{file}`, `/api/favorites`, `/api/comments`,
-  `/api/watch`, `/api/activity`, `/api/titles/{id}/like`, `/api/orders` (чтение
-  и удаление), `/api/admin/orders*`, `/api/admin/upload`, `/posters/*`,
-  `/media/*`.
-- Схема Postgres: пользователи и сессии, каталог (OMDB-ответ и резолв IMDb
-  лежат на самом тайтле — бывшие `omdb_cache`/`title_lookup`), внешние тайтлы,
-  избранное, комментарии, прогресс, лента, заказы с сериями, артефакты
-  (постеры/кадры/превью/HLS с sha256 для дедупликации), очередь медиа-заданий,
-  журнал наполнения, кеш «заглянуть в torrent».
-- Стриминг: `http.ServeContent` (Range/HEAD/206, sendfile), браузерная копия
+Маршрутизация nginx (`nginx.conf`): `/api/auth/*`, `/api/stream/*`,
+`/api/favorites|comments|watch|activity`, `/api/titles/{id}/like`,
+`/api/orders` (GET/DELETE), `/api/admin/orders*` (кроме approve/reject),
+`/api/admin/upload`, `/posters/*`, `/media/*` → **data**; остальные `/api/*`
+(каталог, поиск, торренты, создание заказов, модерация, наполнение) → **api**;
+`/` → **web**.
+
+### Данные и стриминг (data)
+
+- Схема Postgres создаётся на старте (`internal/db/schema.sql`): пользователи и
+  сессии, каталог (OMDB-ответ и резолв IMDb — на самом тайтле), внешние тайтлы,
+  избранное, комментарии, прогресс, лента, заказы с сериями, артефакты,
+  очередь медиа-заданий, журнал наполнения, кеш «заглянуть в торрент».
+- Стриминг: `http.ServeContent` (Range/206/HEAD, sendfile). Браузерная копия
   `*.web.mp4` (AAC) подхватывается автоматически; для несовместимых файлов
-  фоном собирается HLS (`hls/<ep>/index.m3u8`, сегменты TS).
-- Медиа-задачи живут в Postgres (`media_jobs`): превью кадра, веб-копия, HLS.
-  Воркеры в процессе data берут задачи `FOR UPDATE SKIP LOCKED`, рестарт
-  ничего не теряет; `orders.media_info` показывает, что уже готово.
-- `data/cmd/nnir-migrate` — перенос старой SQLite в Postgres (пользователи с
-  прежними хешами pbkdf2, каталог, избранное, комментарии, прогресс, лента,
-  заказы, журнал) и копирование постеров.
-- `docker-compose.split.yml` + `nginx.split.conf` — целевая топология с
-  `postgres`, `data`, маршрутизацией по путям и общими заголовками прокси
-  (`nnir_proxy.conf`).
+  фоном собирается HLS (`hls/<ep>/index.m3u8` + сегменты TS).
+- Медиа-задачи (превью, веб-копия, HLS) живут в Postgres (`media_jobs`) и
+  переживают рестарт: выборка `FOR UPDATE SKIP LOCKED`, воркеры в процессе data.
+- Главы: `ffprobe -show_chapters` → JSON и WebVTT (`kind="chapters"`), на
+  таймлайне плеера это секции, как на YouTube.
 
-### Как запустить data отдельно
+### Перенос старой SQLite
 
 ```bash
-docker run -d --name nnir-pg -e POSTGRES_PASSWORD=nnir -e POSTGRES_USER=nnir \
-  -e POSTGRES_DB=nnir -p 5433:5432 postgres:17-alpine
-
-cd data
-NNIR_DATABASE_URL='postgres://nnir:nnir@127.0.0.1:5433/nnir?sslmode=disable' \
-NNIR_MEDIA_DIR=/srv/media NNIR_STREAMS=/srv/streams NNIR_DATA_TOKEN=dev-token \
-  go run ./cmd/nnir-data
-
-# перенос данных и постеров из старой базы
-NNIR_DATABASE_URL='postgres://nnir:nnir@127.0.0.1:5433/nnir?sslmode=disable' \
-  go run ./cmd/nnir-migrate -sqlite ../backend/data.db -posters ../backend/posters
+# data умеет и сервис, и мигратор: команда compose run подменяет CMD
+docker compose run --rm -v it_api-data:/legacy:ro data \
+  nnir-migrate -sqlite /legacy/data.db -posters /legacy/posters -media /srv/media
 ```
 
-### Что осталось (этап 2)
+Переносятся пользователи (хеши паролей pbkdf2 совместимы — вход не сломается),
+сессии, каталог, внешние тайтлы, избранное, комментарии, прогресс, лента,
+заказы, журнал наполнения и постеры. Битые ссылки (сессии удалённых
+пользователей, лайки несуществующих тайтлов) пропускаются.
 
-Переключение сайта на новую топологию делается одним куском, чтобы не было
-двух источников правды:
+### Запуск
 
-1. «Мозг» перестаёт ходить в SQLite: каталог, внешние тайтлы, заказы и журнал
-   наполнения — через `data_client` (`/internal/titles`, `/internal/orders`,
-   `/internal/discover/*`), кеши поиска — в Redis.
-2. Торрент-воркер пишет прогресс в `/internal/orders/{id}` (PATCH), превью и
-   веб-копии больше не собирает — это делает data.
-3. `docker-compose.split.yml` → `docker-compose.yml`, `nginx.split.conf` →
-   `nginx.conf`; старый `api-data` вольюм больше не нужен.
+```bash
+./start.sh                      # сборка образов + up, сайт на :8080
+docker compose -f docker-compose.yml up -d --build
+docker compose ps
+```
 
-До этого шага рабочая топология остаётся прежней (`docker-compose.yml`,
-`nginx.conf`): старый стек продолжает обслуживать сайт, а data можно поднимать
-рядом и проверять отдельно.
+Переменные (можно в `.env` рядом с compose): `NNIR_DATA_TOKEN` (общий секрет
+api ↔ data), `NNIR_PG_USER/NNIR_PG_PASSWORD/NNIR_PG_DB`, `NNIR_ADMIN_EMAIL`,
+`NNIR_STREAMS_DIR` (куда складывать скачанное — монтируется в data),
+`NNIR_HLS=0` (выключить сборку HLS), `NNIR_DISCOVER_*` (ночное наполнение).
 
 ## Стадии (практические работы)
 

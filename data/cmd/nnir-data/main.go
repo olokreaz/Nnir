@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -16,6 +17,8 @@ import (
 	"github.com/olokreaz/nnir/data/internal/api"
 	"github.com/olokreaz/nnir/data/internal/config"
 	"github.com/olokreaz/nnir/data/internal/db"
+	"github.com/olokreaz/nnir/data/internal/media"
+	"github.com/olokreaz/nnir/data/internal/torrent"
 )
 
 func main() {
@@ -51,6 +54,33 @@ func main() {
 
 	store := db.NewStore(pool)
 	srv := api.New(cfg, store, log)
+	mediaPaths := media.Paths{FFmpeg: cfg.FFmpegPath, FFprobe: cfg.FFprobePath, Streams: cfg.StreamsDir}
+
+	// Торрент-движок: aria2c живёт в этом же контейнере, файлы пишет data.
+	if cfg.TorrentEnabled {
+		port := "6801"
+		if u, err := url.Parse(cfg.Aria2RPC); err == nil && u.Port() != "" {
+			port = u.Port()
+		}
+		if cfg.Aria2Spawn {
+			proc, err := torrent.SpawnAria2(ctx, cfg.Aria2Bin, port, cfg.Aria2Secret, "")
+			if err != nil {
+				log.Warn("aria2c не запустился — заказы будут падать с понятной ошибкой", "err", err)
+			} else {
+				defer func() {
+					_ = proc.Kill()
+				}()
+				log.Info("aria2 RPC запущен", "port", port)
+			}
+		}
+		rpc := torrent.NewRPC(cfg.Aria2RPC, cfg.Aria2Secret)
+		srv.SetTorrent(rpc)
+		worker := &torrent.Worker{
+			Store: store, RPC: rpc, Paths: mediaPaths, Log: log, HLS: cfg.HLSEnabled,
+			StallTime: time.Duration(cfg.StallSeconds) * time.Second,
+		}
+		go worker.Run(ctx)
+	}
 
 	if cfg.InternalToken == "" {
 		log.Warn("NNIR_DATA_TOKEN не задан — /internal/* отвечает 503")

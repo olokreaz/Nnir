@@ -28,6 +28,15 @@ type Config struct {
 	CookieMaxAge  time.Duration
 	SessionTTL    time.Duration // 0 = бессрочно, как в прежней SQLite-сессии
 	LogLevel      string
+
+	// Торрент-движок: качает data (файлы принадлежат данным), «мозг» только
+	// ищет раздачу и создаёт заказ.
+	TorrentEnabled bool
+	Aria2RPC       string
+	Aria2Secret    string
+	Aria2Spawn     bool
+	Aria2Bin       string
+	StallSeconds   int
 }
 
 func env(key, def string) string {
@@ -81,6 +90,13 @@ func Load() (Config, error) {
 		CookieMaxAge:  30 * 24 * time.Hour,
 		SessionTTL:    time.Duration(envInt("NNIR_SESSION_TTL_H", 0)) * time.Hour,
 		LogLevel:      env("NNIR_LOG_LEVEL", "info"),
+
+		TorrentEnabled: envBool("NNIR_TORRENT", true),
+		Aria2RPC:       env("NNIR_ARIA2_RPC", "http://127.0.0.1:6801/jsonrpc"),
+		Aria2Secret:    env("NNIR_ARIA2_SECRET", "nnir"),
+		Aria2Spawn:     envBool("NNIR_ARIA2_SPAWN", true),
+		Aria2Bin:       env("NNIR_ARIA2_BIN", "aria2c"),
+		StallSeconds:   envInt("NNIR_STALL_SECONDS", 90),
 	}
 	if cfg.DatabaseURL == "" {
 		return cfg, fmt.Errorf("NNIR_DATABASE_URL не задан")

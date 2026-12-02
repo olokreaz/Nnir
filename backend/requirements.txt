@@ -1,6 +1,5 @@
 fastapi==0.165.0
 uvicorn[standard]==0.54.0
-pydantic[email]==2.12.4
-python-multipart==0.0.20
+pydantic==2.12.4
 snowballstemmer==2.2.0
 redis==5.2.1

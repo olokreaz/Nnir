@@ -21,16 +21,18 @@ import (
 	"github.com/olokreaz/nnir/data/internal/config"
 	"github.com/olokreaz/nnir/data/internal/db"
 	"github.com/olokreaz/nnir/data/internal/media"
+	"github.com/olokreaz/nnir/data/internal/torrent"
 )
 
 type Server struct {
-	cfg    config.Config
-	store  *db.Store
-	log    *slog.Logger
-	paths  media.Paths
-	regMu  sync.Mutex
-	regcs  map[string]regCode
-	hlsDir string // корень HLS-раздач (внутри Streams)
+	cfg     config.Config
+	store   *db.Store
+	log     *slog.Logger
+	paths   media.Paths
+	torrent *torrent.RPC
+	regMu   sync.Mutex
+	regcs   map[string]regCode
+	hlsDir  string // корень HLS-раздач (внутри Streams)
 }
 
 type regCode struct {
@@ -113,6 +115,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /internal/peek", s.requireInternal(s.iPeekGet))
 	mux.HandleFunc("PUT /internal/peek", s.requireInternal(s.iPeekPut))
 	mux.HandleFunc("GET /internal/health", s.requireInternal(s.iHealth))
+	mux.HandleFunc("POST /internal/torrent/peek", s.requireInternal(s.iTorrentPeek))
+	mux.HandleFunc("POST /internal/activity", s.requireInternal(s.iActivity))
 
 	return s.withMiddleware(mux)
 }
@@ -263,6 +267,9 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) (*db.User,
 	}
 	return u, true
 }
+
+// SetTorrent подключает клиент aria2 (если торрент-движок включён).
+func (s *Server) SetTorrent(rpc *torrent.RPC) { s.torrent = rpc }
 
 // requireInternal проверяет общий секрет «мозга».
 func (s *Server) requireInternal(next http.HandlerFunc) http.HandlerFunc {

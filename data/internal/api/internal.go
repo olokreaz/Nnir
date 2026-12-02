@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/olokreaz/nnir/data/internal/db"
 )
@@ -277,6 +278,61 @@ func (s *Server) iPeekPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.PeekPut(r.Context(), in.Magnet, []byte(in.Peek)); err != nil {
+		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type torrentPeekReq struct {
+	Magnet  string `json:"magnet"`
+	Timeout int    `json:"timeout"`
+}
+
+// iTorrentPeek — «заглянуть в раздачу»: содержимое магнита без скачивания
+// данных. aria2 живёт здесь, поэтому и peek — здесь; «мозг» только проксирует.
+func (s *Server) iTorrentPeek(w http.ResponseWriter, r *http.Request) {
+	if s.torrent == nil {
+		fail(w, http.StatusServiceUnavailable, "торрент-движок выключен")
+		return
+	}
+	var in torrentPeekReq
+	if err := decode(r, &in); err != nil {
+		fail(w, http.StatusUnprocessableEntity, "Ожидается JSON: magnet")
+		return
+	}
+	if in.Magnet == "" {
+		fail(w, http.StatusUnprocessableEntity, "Нужен magnet")
+		return
+	}
+	timeout := in.Timeout
+	if timeout <= 0 || timeout > 120 {
+		timeout = 40
+	}
+	res, err := s.torrent.Peek(r.Context(), in.Magnet, s.cfg.StreamsDir, time.Duration(timeout)*time.Second)
+	if err != nil {
+		fail(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+type internalActivityIn struct {
+	UserID  string `json:"userId"`
+	Type    string `json:"type"`
+	TitleID string `json:"titleId"`
+	Detail  string `json:"detail"`
+}
+
+// iActivity — запись события в ленту от имени пользователя (заказ создаёт
+// «мозг», а лента живёт в data).
+func (s *Server) iActivity(w http.ResponseWriter, r *http.Request) {
+	var in internalActivityIn
+	if err := decode(r, &in); err != nil || in.UserID == "" || in.Type == "" {
+		fail(w, http.StatusUnprocessableEntity, "Ожидается JSON: userId, type, titleId")
+		return
+	}
+	if err := s.store.LogActivity(r.Context(), in.UserID, in.Type, in.TitleID, in.Detail); err != nil {
 		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
 		return
 	}

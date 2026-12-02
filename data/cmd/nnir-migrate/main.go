@@ -38,7 +38,17 @@ func main() {
 	}
 
 	ctx := context.Background()
-	sdb, err := sql.Open("sqlite", *sqlitePath)
+	// Старую базу открываем только на чтение: она может лежать в примонтированном
+	// read-only томе, да и писать в неё миграции незачем.
+	dsn := *sqlitePath
+	if !strings.HasPrefix(dsn, "file:") {
+		abs, err := filepath.Abs(dsn)
+		if err != nil {
+			log.Fatalf("sqlite: %v", err)
+		}
+		dsn = "file:" + abs + "?mode=ro"
+	}
+	sdb, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		log.Fatalf("sqlite: %v", err)
 	}
@@ -165,6 +175,21 @@ func (m *migrator) exec(q string, args ...any) error {
 	return err
 }
 
+// execSkipOrphans — вставка, которая пропускает битые ссылки: в старой базе
+// бывают сессии/избранное/заказы, указывающие на удалённых пользователей или
+// тайтлы (внешние ключи там появились позже данных).
+func (m *migrator) execSkipOrphans(q string, args ...any) error {
+	_, err := m.dst.Exec(m.ctx, q, args...)
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "violates foreign key") || strings.Contains(msg, "23503") {
+		return nil
+	}
+	return err
+}
+
 func (m *migrator) users() (int, error) {
 	rows, err := m.rows(`SELECT * FROM users`)
 	if err != nil {
@@ -187,7 +212,7 @@ func (m *migrator) sessions() (int, error) {
 		return 0, err
 	}
 	for _, r := range rows {
-		if err := m.exec(`INSERT INTO sessions (token, user_id, created_at) VALUES ($1,$2,$3)
+		if err := m.execSkipOrphans(`INSERT INTO sessions (token, user_id, created_at) VALUES ($1,$2,$3)
 			ON CONFLICT (token) DO NOTHING`, str(r["token"]), str(r["user_id"]), ts(r["created_at"])); err != nil {
 			return 0, err
 		}
@@ -272,7 +297,7 @@ func (m *migrator) favorites() (int, error) {
 		return 0, err
 	}
 	for _, r := range rows {
-		if err := m.exec(`INSERT INTO favorites (user_id, title_id, created_at) VALUES ($1,$2,$3)
+		if err := m.execSkipOrphans(`INSERT INTO favorites (user_id, title_id, created_at) VALUES ($1,$2,$3)
 			ON CONFLICT DO NOTHING`, str(r["user_id"]), str(r["title_id"]), ts(r["created_at"])); err != nil {
 			return 0, err
 		}
@@ -286,7 +311,7 @@ func (m *migrator) comments() (int, error) {
 		return 0, err
 	}
 	for _, r := range rows {
-		if err := m.exec(`INSERT INTO comments (id, title_id, author_id, author_name, author_color, text, created_at, likes)
+		if err := m.execSkipOrphans(`INSERT INTO comments (id, title_id, author_id, author_name, author_color, text, created_at, likes)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING`,
 			str(r["id"]), str(r["title_id"]), str(r["author_id"]), str(r["author_name"]),
 			str(r["author_color"]), str(r["text"]), ts(r["created_at"]), int(num(r["likes"]))); err != nil {
@@ -306,7 +331,7 @@ func (m *migrator) watch() (int, error) {
 		if episode < 1 {
 			episode = 1
 		}
-		if err := m.exec(`INSERT INTO watch_progress (user_id, title_id, progress, episode, position, duration, updated_at)
+		if err := m.execSkipOrphans(`INSERT INTO watch_progress (user_id, title_id, progress, episode, position, duration, updated_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
 			str(r["user_id"]), str(r["title_id"]), int(num(r["progress"])), episode,
 			int(num(r["position"])), int(num(r["duration"])), ts(r["updated_at"])); err != nil {
@@ -322,7 +347,7 @@ func (m *migrator) activity() (int, error) {
 		return 0, err
 	}
 	for _, r := range rows {
-		if err := m.exec(`INSERT INTO activity (user_id, type, title_id, detail, created_at) VALUES ($1,$2,$3,$4,$5)`,
+		if err := m.execSkipOrphans(`INSERT INTO activity (user_id, type, title_id, detail, created_at) VALUES ($1,$2,$3,$4,$5)`,
 			str(r["user_id"]), str(r["type"]), str(r["title_id"]), str(r["detail"]), ts(r["created_at"])); err != nil {
 			return 0, err
 		}
@@ -344,7 +369,7 @@ func (m *migrator) orders() (int, error) {
 			file_path, file_size, preview, error, created_at, updated_at, alternatives, torrent_size, files)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18::jsonb)
 			ON CONFLICT (id) DO NOTHING`
-		if err := m.exec(q, str(r["id"]), str(r["user_id"]), str(r["title_id"]), str(r["title"]), episode,
+		if err := m.execSkipOrphans(q, str(r["id"]), str(r["user_id"]), str(r["title_id"]), str(r["title"]), episode,
 			str(r["source"]), str(r["magnet"]), str(r["status"]), num(r["progress"]), str(r["file_path"]),
 			int64(num(r["file_size"])), str(r["preview"]), str(r["error"]), ts(r["created_at"]),
 			ts(r["updated_at"]), jsonOr(str(r["alternatives_json"]), "[]"), int64(num(r["torrent_size"])),

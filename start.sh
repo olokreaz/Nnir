@@ -11,7 +11,7 @@ if ! docker info >/dev/null 2>&1 && grep -q '^docker:.*olokreaz' /etc/group 2>/d
     exec newgrp docker bash "$0"
 fi
 
-echo "[start] собираю образ..."
+echo "[start] собираю образы (data, api, web)..."
 docker compose build
 
 # Диск для скачиваний: если задан NNIR_STREAMS_DIR (например в .env рядом с
@@ -24,7 +24,13 @@ else
     echo "        Подключить свой диск: в файле .env укажите NNIR_STREAMS_DIR=/путь/к/диску"
 fi
 
-echo "[start] поднимаю контейнер..."
+if ! docker volume inspect it_streams >/dev/null 2>&1; then
+    echo "[start] первый запуск после разделения: перенос старых данных из SQLite"
+    echo "        docker compose run --rm -v it_api-data:/legacy:ro data \\"
+    echo "          nnir-migrate -sqlite /legacy/data.db -posters /legacy/posters -media /srv/media"
+fi
+
+echo "[start] поднимаю сервисы (postgres, data, api, web, nginx)..."
 docker compose up -d
 
 echo "[start] статус:"

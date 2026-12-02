@@ -239,13 +239,16 @@ func (s *Store) UpsertTitles(ctx context.Context, in []TitleInput) error {
 				duration, seasons, cast_list, tags, awards, stills, ai_summary, featured,
 				imdb_id, tmdb_id, kp_id, shikimori_id, omdb, omdb_fetched_at, omdb_error,
 				lookup_imdb_id, lookup_source, added_at)
-			VALUES ($1, COALESCE($2,''), COALESCE($3,0), COALESCE($4,''), COALESCE($5,0), COALESCE($6,''),
-				COALESCE($7,''), COALESCE($8,''), COALESCE($9,''), $10, $11,
-				COALESCE($12,'[]'::jsonb), COALESCE($13,'[]'::jsonb), COALESCE($14,'[]'::jsonb),
-				COALESCE($15,'[]'::jsonb), $16, COALESCE($17,false),
-				COALESCE($18,''), COALESCE($19,''), COALESCE($20,''), COALESCE($21,''),
-				$22, CASE WHEN $22 IS NULL THEN NULL ELSE now() END, COALESCE($23,''),
-				COALESCE($24,''), COALESCE($25,''), COALESCE($26, now()))
+			VALUES ($1::text, COALESCE($2::text,''), COALESCE($3::int,0), COALESCE($4::text,''),
+				COALESCE($5::double precision,0), COALESCE($6::text,''),
+				COALESCE($7::text,''), COALESCE($8::text,''), COALESCE($9::text,''),
+				$10::int, $11::int,
+				COALESCE($12::jsonb,'[]'::jsonb), COALESCE($13::jsonb,'[]'::jsonb),
+				COALESCE($14::jsonb,'[]'::jsonb), COALESCE($15::jsonb,'[]'::jsonb),
+				$16::text, COALESCE($17::bool,false),
+				COALESCE($18::text,''), COALESCE($19::text,''), COALESCE($20::text,''), COALESCE($21::text,''),
+				$22::jsonb, CASE WHEN $22::jsonb IS NULL THEN NULL ELSE now() END, COALESCE($23::text,''),
+				COALESCE($24::text,''), COALESCE($25::text,''), COALESCE($26::timestamptz, now()))
 			ON CONFLICT (id) DO UPDATE SET
 				title       = CASE WHEN $2::text IS NULL THEN titles.title ELSE $2 END,
 				year        = COALESCE($3, titles.year),
@@ -603,24 +606,24 @@ func (s *Store) AllOrders(ctx context.Context) ([]Order, error) {
 }
 
 type OrderInput struct {
-	ID           string   `json:"id"`
-	UserID       string   `json:"userId"`
-	TitleID      string   `json:"titleId"`
-	Title        string   `json:"title"`
-	Episode      int      `json:"episode"`
-	Source       string   `json:"source"`
-	Magnet       string   `json:"magnet"`
-	Status       string   `json:"status"`
-	Progress     *float64 `json:"progress"`
-	FilePath     *string  `json:"filePath"`
-	FileSize     *int64   `json:"fileSize"`
-	Preview      *string  `json:"preview"`
-	Error        *string  `json:"error"`
-	Alternatives []string `json:"alternatives"`
-	TorrentSize  *int64   `json:"torrentSize"`
-	Files        []byte   `json:"-"`
-	FilesRaw     *string  `json:"files"`
-	MediaInfo    *string  `json:"mediaInfo"`
+	ID           string          `json:"id"`
+	UserID       string          `json:"userId"`
+	TitleID      string          `json:"titleId"`
+	Title        string          `json:"title"`
+	Episode      int             `json:"episode"`
+	Source       string          `json:"source"`
+	Magnet       string          `json:"magnet"`
+	Status       string          `json:"status"`
+	Progress     *float64        `json:"progress"`
+	FilePath     *string         `json:"filePath"`
+	FileSize     *int64          `json:"fileSize"`
+	Preview      *string         `json:"preview"`
+	Error        *string         `json:"error"`
+	Alternatives json.RawMessage `json:"alternatives"`
+	TorrentSize  *int64          `json:"torrentSize"`
+	Files        []byte          `json:"-"`
+	FilesRaw     *string         `json:"files"`
+	MediaInfo    *string         `json:"mediaInfo"`
 }
 
 func (s *Store) CreateOrder(ctx context.Context, o *OrderInput) error {
@@ -635,11 +638,21 @@ func (s *Store) CreateOrder(ctx context.Context, o *OrderInput) error {
 	_, err := s.Pool.Exec(ctx, `
 		INSERT INTO orders (id, user_id, title_id, title, episode, source, magnet, status, progress,
 			file_path, file_size, preview, error, alternatives, torrent_size, files, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE($9,0),COALESCE($10,''),COALESCE($11,0),COALESCE($12,''),
-			COALESCE($13,''),COALESCE($14,'[]'::jsonb),COALESCE($15,0),COALESCE($16,'[]'::jsonb),now(),now())`,
+		VALUES ($1::text, $2::text, $3::text, $4::text, $5::int, $6::text, $7::text, $8::text,
+			COALESCE($9::double precision,0), COALESCE($10::text,''), COALESCE($11::bigint,0),
+			COALESCE($12::text,''), COALESCE($13::text,''), COALESCE($14::jsonb,'[]'::jsonb),
+			COALESCE($15::bigint,0), COALESCE($16::jsonb,'[]'::jsonb), now(), now())`,
 		o.ID, o.UserID, o.TitleID, o.Title, o.Episode, o.Source, o.Magnet, status, o.Progress,
-		o.FilePath, o.FileSize, o.Preview, o.Error, jsonList(o.Alternatives), o.TorrentSize, jsonArgOrNil(files))
+		o.FilePath, o.FileSize, o.Preview, o.Error, rawOrNil(o.Alternatives), o.TorrentSize, jsonArgOrNil(files))
 	return err
+}
+
+// rawOrNil — сырой JSON как параметр jsonb; пустое → NULL (не менять поле).
+func rawOrNil(b json.RawMessage) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return string(b)
 }
 
 func jsonArgOrNil(b []byte) any {
@@ -674,13 +687,15 @@ func (s *Store) UpdateOrder(ctx context.Context, id string, o *OrderInput) error
 			torrent_size= COALESCE($12, torrent_size),
 			files       = COALESCE($13::jsonb, files),
 			media_info  = COALESCE($14::jsonb, media_info),
-			title       = CASE WHEN $15::text IS NULL THEN title ELSE $15 END,
-			title_id    = CASE WHEN $16::text IS NULL THEN title_id ELSE $16 END,
+			-- NULLIF + COALESCE: пустая строка/отсутствие поля = «не менять»
+			-- (pgx для nil-указателя может прийти пустым текстом, а не NULL).
+			title       = COALESCE(NULLIF($15::text, ''), title),
+			title_id    = COALESCE(NULLIF($16::text, ''), title_id),
 			updated_at  = now()
 		WHERE id = $1`,
 		id, strPtr(o.Status), nullableInt(o.Episode), strPtr(o.Source), strPtr(o.Magnet),
 		o.Progress, o.FilePath, o.FileSize, o.Preview, o.Error,
-		jsonList(o.Alternatives), o.TorrentSize, jsonArgOrNil(files), media,
+		rawOrNil(o.Alternatives), o.TorrentSize, jsonArgOrNil(files), media,
 		o.Title, o.TitleID)
 	if err != nil {
 		return err
@@ -969,4 +984,38 @@ func (s *Store) PeekPut(ctx context.Context, magnet string, peek []byte) error {
 		INSERT INTO torrent_peek_cache (magnet, peek, created_at) VALUES ($1,$2,now())
 		ON CONFLICT (magnet) DO UPDATE SET peek=EXCLUDED.peek, created_at=now()`, magnet, jsonArg(peek))
 	return err
+}
+
+// ------------------------ Очередь скачивания (воркер) ---------------------- //
+
+// ClaimQueuedOrder атомарно забирает заказ из очереди: два воркера не начнут
+// качать один и тот же файл.
+func (s *Store) ClaimQueuedOrder(ctx context.Context) (*Order, error) {
+	var id string
+	err := s.Pool.QueryRow(ctx, `
+		UPDATE orders SET status = 'downloading', progress = 0, updated_at = now()
+		WHERE id = (
+			SELECT id FROM orders WHERE status = 'queued' ORDER BY created_at
+			LIMIT 1 FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id`).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.OrderByID(ctx, id)
+}
+
+// RequeueStale возвращает в очередь заказы, застрявшие в downloading
+// (демон aria2 перезапустился и не помнит их gid).
+func (s *Store) RequeueStale(ctx context.Context) (int, error) {
+	tag, err := s.Pool.Exec(ctx, `
+		UPDATE orders SET status = 'queued', progress = 0, updated_at = now()
+		WHERE status = 'downloading'`)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
 }
