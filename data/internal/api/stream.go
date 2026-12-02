@@ -156,7 +156,11 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	// no-store: превью привязано к файлу серии, а сама привязка может
+	// поменяться (заменили файл, поправили разбор серий). Проверять по
+	// Last-Modified тут опасно: у старого кадра серии время может быть новее,
+	// сервер ответит 304 — и в браузере навсегда останется чужая картинка.
+	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeFile(w, r, path)
 }
 
@@ -182,7 +186,7 @@ func (s *Server) episodePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeFile(w, r, preview)
 }
 
@@ -235,7 +239,7 @@ func (s *Server) chaptersVTT(w http.ResponseWriter, r *http.Request) {
 	}
 	list, _ := media.Chapters(r.Context(), s.cfg.FFprobePath, path)
 	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-cache")
 	_, _ = w.Write([]byte(media.ChaptersVTT(list)))
 }
 
