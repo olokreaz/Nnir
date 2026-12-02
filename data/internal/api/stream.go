@@ -44,23 +44,25 @@ func (s *Server) insideStreams(path string) (string, bool) {
 	return abs, true
 }
 
-// orderFilePath выбирает файл заказа для серии (0/1 — основной).
+// orderFilePath выбирает файл заказа для серии. Сначала точное совпадение по
+// номеру серии в files, потом первый файл списка; o.FilePath — только запасной
+// вариант. Раньше для серии 1 всегда брался o.FilePath, а воркер кладёт туда
+// remux-копию одной из серий (у сериалов — случайной): плеер открывал «E01»,
+// а внутри играла шестая серия, и весь список казался сдвинутым.
 func (s *Server) orderFilePath(o *db.Order, episode int) (string, error) {
-	path := o.FilePath
-	if episode > 1 {
-		var files []fileInfo
-		if len(o.Files) > 0 {
-			_ = unmarshalJSON(o.Files, &files)
+	var files []fileInfo
+	if len(o.Files) > 0 {
+		_ = unmarshalJSON(o.Files, &files)
+	}
+	path := ""
+	if idx := pickFileIndex(files, episode); idx >= 0 {
+		cand := filepath.Join(s.cfg.StreamsDir, filepath.FromSlash(files[idx].Rel))
+		if _, err := os.Stat(cand); err == nil {
+			path = cand
 		}
-		for _, f := range files {
-			if f.Episode == episode && f.Rel != "" {
-				cand := filepath.Join(s.cfg.StreamsDir, filepath.FromSlash(f.Rel))
-				if _, err := os.Stat(cand); err == nil {
-					path = cand
-					break
-				}
-			}
-		}
+	}
+	if path == "" {
+		path = o.FilePath
 	}
 	if path == "" {
 		return "", os.ErrNotExist
@@ -316,4 +318,25 @@ func rewritePlaylist(raw []byte, token string) []byte {
 		lines[i] = line + suffix
 	}
 	return []byte(strings.Join(lines, "\n"))
+}
+
+// pickFileIndex выбирает файл под номер серии: точное совпадение, иначе первый
+// файл (для фильмов и для серий без номеров). -1 — файлов нет.
+func pickFileIndex(files []fileInfo, episode int) int {
+	if len(files) == 0 {
+		return -1
+	}
+	if episode > 0 {
+		for i, f := range files {
+			if f.Episode == episode && f.Rel != "" {
+				return i
+			}
+		}
+	}
+	for i, f := range files {
+		if f.Rel != "" {
+			return i
+		}
+	}
+	return -1
 }

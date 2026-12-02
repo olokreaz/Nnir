@@ -23,18 +23,20 @@ import (
 // JSON-поля (alternatives/files/mediaInfo) отдаём сырыми, без base64.
 func orderDTO(o db.Order) map[string]any {
 	dto := map[string]any{
-		"id":           o.ID,
-		"userId":       o.UserID,
-		"userName":     o.UserName,
-		"userEmail":    o.UserEmail,
-		"titleId":      o.TitleID,
-		"title":        o.Title,
-		"episode":      o.Episode,
-		"source":       o.Source,
-		"magnet":       o.Magnet,
-		"status":       o.Status,
-		"progress":     o.Progress,
-		"filePath":     o.FilePath,
+		"id":        o.ID,
+		"userId":    o.UserID,
+		"userName":  o.UserName,
+		"userEmail": o.UserEmail,
+		"titleId":   o.TitleID,
+		"title":     o.Title,
+		"episode":   o.Episode,
+		"source":    o.Source,
+		"magnet":    o.Magnet,
+		"status":    o.Status,
+		"progress":  o.Progress,
+		// Только имя файла: абсолютный путь на сервере клиенту не нужен и
+		// выдаёт структуру диска.
+		"filePath":     filepath.Base(o.FilePath),
 		"fileSize":     o.FileSize,
 		"preview":      o.Preview,
 		"error":        o.Error,
@@ -422,11 +424,22 @@ func (s *Server) orderFiles(o *db.Order) []fileInfo {
 }
 
 // scheduleMediaJobs ставит в очередь превью/HLS/веб-копию для файлов заказа.
+// Задачи планируются по кодекам: HLS — только для несовместимого видео, AAC-
+// копия — только для несовместимого звука (иначе ffmpeg перекодирует всё).
 func (s *Server) scheduleMediaJobs(ctx context.Context, orderID string, files []fileInfo) {
 	for _, f := range files {
-		full := filepath.Join(s.cfg.StreamsDir, filepath.FromSlash(f.Rel))
+		if f.Rel == "" {
+			continue
+		}
+		full := f.Rel
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(s.cfg.StreamsDir, filepath.FromSlash(f.Rel))
+		}
 		_ = s.store.EnqueueJob(ctx, "preview", orderID, full, f.Episode)
-		if s.cfg.HLSEnabled {
+		if media.NeedWebCopy(ctx, s.paths, full) {
+			_ = s.store.EnqueueJob(ctx, "webcopy", orderID, full, f.Episode)
+		}
+		if s.cfg.HLSEnabled && media.NeedHLS(ctx, s.paths, full) {
 			_ = s.store.EnqueueJob(ctx, "hls", orderID, full, f.Episode)
 		}
 	}
