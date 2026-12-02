@@ -90,8 +90,14 @@ func main() {
 		}
 		rpc := torrent.NewRPC(cfg.Aria2RPC, cfg.Aria2Secret)
 		srv.SetTorrent(rpc)
+		// С шага 2 очередь скачивания живёт в nnir_media; если зеркало выключено,
+		// воркер работает по-старому с общей базой.
+		var tasks torrent.TaskStore = store
+		if store.Mirror != nil {
+			tasks = db.NewTasks(pool, store.Mirror)
+		}
 		worker := &torrent.Worker{
-			Store: store, RPC: rpc, Paths: mediaPaths, Log: log, HLS: cfg.HLSEnabled,
+			Store: tasks, RPC: rpc, Paths: mediaPaths, Log: log, HLS: cfg.HLSEnabled,
 			StallTime: time.Duration(cfg.StallSeconds) * time.Second,
 		}
 		go worker.Run(ctx)

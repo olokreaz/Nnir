@@ -18,8 +18,17 @@ import (
 
 // Worker — очередь скачиваний: берёт queued-заказ, гоняет aria2, по готовности
 // раскладывает серии, делает превью и ставит медиа-задачи (веб-копия, HLS).
+// TaskStore — минимум, который воркеру нужен от хранилища. Реализуется и общей
+// базой (db.Store), и очередью в nnir_media (db.Tasks).
+type TaskStore interface {
+	RequeueStale(ctx context.Context) (int, error)
+	ClaimQueuedOrder(ctx context.Context) (*db.Order, error)
+	UpdateOrder(ctx context.Context, id string, in *db.OrderInput) error
+	EnqueueJob(ctx context.Context, kind, orderID, file string, episode int) error
+}
+
 type Worker struct {
-	Store *db.Store
+	Store TaskStore
 	RPC   *RPC
 	Paths media.Paths
 	Log   *slog.Logger

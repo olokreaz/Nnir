@@ -61,10 +61,11 @@ func (m *MediaStore) CreateTask(ctx context.Context, o *OrderInput) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	_, err := m.Pool.Exec(ctx, `
-		INSERT INTO download_tasks (id, owner_id, title_hint, source, status, progress,
-			file_path, file_size, preview, error, media_info, created_at, updated_at)
+		INSERT INTO download_tasks (id, owner_id, title_hint, source, episode, torrent_size,
+			status, progress, file_path, file_size, preview, error, media_info, created_at, updated_at)
 		VALUES ($1::text, COALESCE($2::text,''), COALESCE($3::text,''),
 			COALESCE(NULLIF($4::text,''), NULLIF($5::text,''), ''),
+			COALESCE($13::int,1), COALESCE($14::bigint,0),
 			$6::text, COALESCE($7::double precision,0),
 			COALESCE($8::text,''), COALESCE($9::bigint,0), COALESCE($10::text,''),
 			COALESCE($11::text,''), COALESCE($12::jsonb, NULL), now(), now())
@@ -78,10 +79,12 @@ func (m *MediaStore) CreateTask(ctx context.Context, o *OrderInput) {
 			file_size = CASE WHEN EXCLUDED.file_size > 0 THEN EXCLUDED.file_size ELSE download_tasks.file_size END,
 			preview = COALESCE(NULLIF(EXCLUDED.preview,''), download_tasks.preview),
 			error = EXCLUDED.error,
+			episode = EXCLUDED.episode,
+			torrent_size = CASE WHEN EXCLUDED.torrent_size > 0 THEN EXCLUDED.torrent_size ELSE download_tasks.torrent_size END,
 			media_info = COALESCE(EXCLUDED.media_info, download_tasks.media_info),
 			updated_at = now()`,
 		o.ID, o.UserID, o.Title, o.Source, o.Magnet, status, o.Progress,
-		o.FilePath, o.FileSize, o.Preview, o.Error, rawOrNil(files))
+		o.FilePath, o.FileSize, o.Preview, o.Error, rawOrNil(files), nullableInt(o.Episode), o.TorrentSize)
 	if err != nil {
 		log.Printf("media-зеркало: задача %s не записана: %v", o.ID, err)
 	}

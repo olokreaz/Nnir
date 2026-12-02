@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS download_tasks (
     owner_id     TEXT NOT NULL DEFAULT '',      -- чей заказ; нужен для проверки прав на стрим
     title_hint   TEXT NOT NULL DEFAULT '',      -- для логов и имён папок, не для выборок
     source       TEXT NOT NULL DEFAULT '',      -- magnet или http-ссылка
+    episode      INTEGER NOT NULL DEFAULT 1,     -- какая серия заказана
+    torrent_size BIGINT NOT NULL DEFAULT 0,      -- размер раздачи, если известен
     priority     INTEGER NOT NULL DEFAULT 0,     -- больше = качать раньше
     status       TEXT NOT NULL DEFAULT 'queued', -- queued|downloading|remuxing|ready|error|cancelled
     progress     REAL NOT NULL DEFAULT 0,
@@ -70,3 +72,8 @@ CREATE TABLE IF NOT EXISTS assets (
     bytes      BIGINT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Догоняющие миграции для уже созданных баз (CREATE TABLE IF NOT EXISTS не меняет
+-- существующую таблицу).
+ALTER TABLE download_tasks ADD COLUMN IF NOT EXISTS episode INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE download_tasks ADD COLUMN IF NOT EXISTS torrent_size BIGINT NOT NULL DEFAULT 0;
