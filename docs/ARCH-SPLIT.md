@@ -93,7 +93,8 @@ GET  /internal/capabilities          свободное место, лимит �
 - админка — сделано наполовину: `/api/admin/stats` (счётчики из nnir_core +
   диск и очередь работ из data через `/internal/stats`) и
   `/api/admin/users` + `PATCH` (бан гасит сессии) обслуживает мозг; список
-  заказов, `webcopy` и `upload` пока в data — они работают с файлами;
+  заказов — тоже (`GET /api/admin/orders` читает core). В data остались только
+  операции с файлами: `DELETE /api/admin/orders/{id}`, `webcopy`, `upload`;
 - осталось: `media_jobs` переключить в `nnir_media`, подписанные HMAC-токены для
   стриминга, после чего вырезать CRUD из data.
 

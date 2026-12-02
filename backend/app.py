@@ -2319,6 +2319,15 @@ async def admin_stats(request: Request) -> dict:
     return stats
 
 
+@app.get("/api/admin/orders")
+async def admin_orders(request: Request) -> list[dict]:
+    """Все заказы с именами владельцев — только чтение, файлы остаются у data."""
+    await _require_admin(request)
+    async with (await core_db.pool()).acquire() as con:
+        rows = await con.fetch(ORDER_COLUMNS + " ORDER BY o.created_at DESC")
+    return [_order_dto(r) for r in rows]
+
+
 @app.get("/api/admin/users")
 async def admin_users(
     request: Request, q: str = "", admins: str = "", ordered: str = ""
