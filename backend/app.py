@@ -30,12 +30,13 @@ from pathlib import Path
 from typing import Any
 
 import snowballstemmer
-from fastapi import FastAPI, HTTPException, Query, Request, status
+from fastapi import FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 import core_db
 import data_client as DATA
+import passwd_compat as PASSWD
 from trackers import search_all_trackers
 from omdb import OMDB_API, TITLE_MAP
 import shikimori as SHIKI
@@ -1775,6 +1776,7 @@ async def startup() -> None:
 # только upstream.
 
 COOKIE_NAME = os.environ.get("NNIR_COOKIE", "nnir_token")
+ADMIN_EMAIL = os.environ.get("NNIR_ADMIN_EMAIL", "").strip().lower()
 
 
 def _iso(dt) -> str:
@@ -2004,6 +2006,161 @@ async def activity_log(request: Request) -> dict:
     detail = (body.get("detail") or "")[:120]
     await core_db.log_activity(user["id"], kind, body.get("titleId") or "", detail)
     return {"ok": True}
+
+
+
+# ----------------------------- Авторизация ---------------------------------- #
+#
+# Переехала из data (шаг 4). Формат паролей — pbkdf2-sha256 100k, как в Go-версии:
+# существующие пользователи входят со своими прежними паролями. Сессии остаются в
+# таблице sessions nnir_core, поэтому старые токены продолжают работать, а data
+# до переезда стриминга видит их в той же таблице.
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$")
+RESERVED_TLD = {"local", "test", "invalid", "localhost", "example"}
+COOKIE_MAX_AGE = 30 * 24 * 3600
+
+# Коды подтверждения живут в памяти процесса 10 минут (демо: код возвращается в
+# ответе, письма не отправляются).
+_reg_codes: dict[str, dict] = {}
+
+
+def _valid_email(email: str) -> bool:
+    if not EMAIL_RE.match(email):
+        return False
+    tld = email.rsplit(".", 1)[-1].lower()
+    return tld not in RESERVED_TLD
+
+
+def _user_dto(row: dict) -> dict:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "email": row["email"],
+        "avatarColor": row["avatar_color"],
+        "isAdmin": bool(row["is_admin"]),
+    }
+
+
+def _set_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        COOKIE_NAME, token, max_age=COOKIE_MAX_AGE, path="/", httponly=True, samesite="lax"
+    )
+
+
+async def _json_body(request: Request, fields: str) -> dict:
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Ожидается JSON: {fields}")
+    if not isinstance(body, dict):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Ожидается JSON: {fields}")
+    return body
+
+
+@app.post("/api/auth/register")
+async def register(request: Request) -> dict:
+    body = await _json_body(request, "name, email, password")
+    email = str(body.get("email") or "").strip().lower()
+    name = str(body.get("name") or "").strip()
+    password = str(body.get("password") or "")
+    if not 1 <= len(name) <= 60:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Имя: от 1 до 60 символов")
+    if not _valid_email(email):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Проверьте email: адрес не похож на настоящий"
+        )
+    if not 6 <= len(password) <= 128:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Пароль: от 6 до 128 символов")
+    if await core_db.user_by_email(email):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Такой email уже зарегистрирован.")
+
+    code = f"{secrets.randbelow(900000) + 100000}"
+    now = time.time()
+    # Чистим просроченные, чтобы реестр не рос.
+    for key in [k for k, v in _reg_codes.items() if v["expires"] < now]:
+        _reg_codes.pop(key, None)
+    _reg_codes[email] = {
+        "code": code,
+        "name": name,
+        "email": email,
+        "password": password,
+        "expires": now + 600,
+    }
+    return {"code": code}
+
+
+@app.post("/api/auth/verify")
+async def verify(request: Request, response: Response) -> dict:
+    body = await _json_body(request, "code")
+    code = str(body.get("code") or "").strip()
+    now = time.time()
+    match = next(
+        (v for v in _reg_codes.values() if v["code"] == code and v["expires"] > now), None
+    )
+    if match is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Неверный или истёкший код.")
+
+    password_hash = PASSWD.hash_password(match["password"])
+    user_id = PASSWD.random_token("u-", 8)
+    is_admin = await core_db.count_users() == 0 or (
+        ADMIN_EMAIL != "" and ADMIN_EMAIL == match["email"]
+    )
+    try:
+        await core_db.create_user(
+            user_id, match["name"], match["email"], password_hash,
+            PASSWD.pick_color(match["name"]), is_admin,
+        )
+    except Exception as exc:  # noqa: BLE001 — уникальность email проверяем кодом ответа
+        log.warning("регистрация: %s", exc)
+        raise HTTPException(status.HTTP_409_CONFLICT, "Такой email уже зарегистрирован.")
+
+    token = PASSWD.random_token("tok-", 24)
+    await core_db.create_session(token, user_id)
+    _reg_codes.pop(match["email"], None)
+
+    user = {
+        "id": user_id,
+        "name": match["name"],
+        "email": match["email"],
+        "avatar_color": PASSWD.pick_color(match["name"]),
+        "is_admin": is_admin,
+    }
+    _set_cookie(response, token)
+    return {"user": _user_dto(user), "token": token}
+
+
+@app.post("/api/auth/login")
+async def login(request: Request, response: Response) -> dict:
+    body = await _json_body(request, "email, password")
+    email = str(body.get("email") or "").strip().lower()
+    password = str(body.get("password") or "")
+    user = await core_db.user_by_email(email)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Аккаунт с такой почтой не найден.")
+    if not PASSWD.verify_password(password, user["password_hash"] or ""):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный пароль.")
+    if user["banned"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Аккаунт заблокирован администратором.")
+
+    token = PASSWD.random_token("tok-", 24)
+    await core_db.create_session(token, user["id"])
+    _set_cookie(response, token)
+    return {"user": _user_dto(user), "token": token}
+
+
+@app.post("/api/auth/logout")
+async def logout(request: Request, response: Response) -> dict:
+    token = _token(request)
+    if token:
+        await core_db.delete_session(token)
+    response.delete_cookie(COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+async def auth_me(request: Request) -> dict:
+    return _user_dto(await _session_user(request))
 
 
 if __name__ == "__main__":

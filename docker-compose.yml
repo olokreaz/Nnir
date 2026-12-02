@@ -95,6 +95,7 @@ services:
       NNIR_DATA_TOKEN: ${NNIR_DATA_TOKEN:-nnir-dev-token}
       # Часовой пояс для ночного наполнения: «в 3–4 часа» — это локальное время.
       TZ: ${TZ:-Europe/Moscow}
+      # Первый зарегистрированный становится админом; этот адрес — тоже.
       NNIR_ADMIN_EMAIL: "${NNIR_ADMIN_EMAIL:-}"
       NNIR_DISCOVER_HOUR: "${NNIR_DISCOVER_HOUR:-3}"
       NNIR_DISCOVER_MAX: "${NNIR_DISCOVER_MAX:-60}"

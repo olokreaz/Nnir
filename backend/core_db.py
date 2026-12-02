@@ -93,3 +93,56 @@ async def log_activity(user_id: str, kind: str, title_id: str, detail: str) -> N
             title_id,
             detail,
         )
+
+
+# --------------------------------- Пароли ---------------------------------- #
+
+
+async def user_by_email(email: str) -> dict[str, Any] | None:
+    async with (await pool()).acquire() as con:
+        row = await con.fetchrow(
+            """SELECT id, name, email, password_hash, avatar_color, is_admin, banned
+               FROM users WHERE lower(email) = lower($1)""",
+            email,
+        )
+    return dict(row) if row else None
+
+
+async def count_users() -> int:
+    async with (await pool()).acquire() as con:
+        return int(await con.fetchval("SELECT COUNT(*) FROM users"))
+
+
+async def create_user(
+    user_id: str,
+    name: str,
+    email: str,
+    password_hash: str,
+    avatar_color: str,
+    is_admin: bool,
+) -> None:
+    async with (await pool()).acquire() as con:
+        await con.execute(
+            """INSERT INTO users (id, name, email, password_hash, avatar_color, is_admin, banned, created_at)
+               VALUES ($1,$2,$3,$4,$5,$6,false,now())""",
+            user_id,
+            name,
+            email,
+            password_hash,
+            avatar_color,
+            is_admin,
+        )
+
+
+async def create_session(token: str, user_id: str) -> None:
+    async with (await pool()).acquire() as con:
+        await con.execute(
+            "INSERT INTO sessions (token, user_id, created_at) VALUES ($1,$2,now())",
+            token,
+            user_id,
+        )
+
+
+async def delete_session(token: str) -> None:
+    async with (await pool()).acquire() as con:
+        await con.execute("DELETE FROM sessions WHERE token = $1", token)
