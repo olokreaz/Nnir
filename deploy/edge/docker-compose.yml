@@ -1,0 +1,79 @@
+# Край: «мозг» (api), сайт (web SSR), кеш и единственная точка входа (nginx).
+#
+# Запускается на главной машине. Данные могут быть локально (тогда DATA_UPSTREAM
+# указывает на data в общей сети) или на отдельном хосте — тогда это его адрес:
+#
+#   DATA_UPSTREAM=192.168.1.50:8100
+#   NNIR_DATA_URL=http://192.168.1.50:8100
+#
+#   docker compose --env-file ../.env -f docker-compose.yml up -d
+
+name: nnir-edge
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: nnir-redis
+    command: ["redis-server", "--maxmemory", "${REDIS_MAXMEMORY:-64mb}", "--maxmemory-policy", "allkeys-lru", "--appendonly", "no"]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: ${REDIS_MEM_LIMIT:-128M}
+
+  # --- «мозг»: TMDB/КП/OMDB/Shikimori, торренты, ночное наполнение -------------
+  api:
+    image: ${API_IMAGE:-it-api:latest}
+    container_name: nnir-api
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      # Куда ходить за данными: локальный data или соседний хост.
+      NNIR_DATA_URL: ${NNIR_DATA_URL:-http://data:8100}
+      NNIR_DATA_TOKEN: ${NNIR_DATA_TOKEN:-nnir-dev-token}
+      NNIR_DATA_TIMEOUT: ${NNIR_DATA_TIMEOUT:-30}
+      TZ: ${TZ:-Europe/Moscow}
+      NNIR_ADMIN_EMAIL: ${NNIR_ADMIN_EMAIL:-}
+      NNIR_DISCOVER: ${NNIR_DISCOVER:-1}
+      NNIR_DISCOVER_HOUR: ${NNIR_DISCOVER_HOUR:-3}
+      NNIR_DISCOVER_MAX: ${NNIR_DISCOVER_MAX:-60}
+      NNIR_DISCOVER_START_DELAY: ${NNIR_DISCOVER_START_DELAY:-0}
+    depends_on:
+      - redis
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: ${API_MEM_LIMIT:-512M}
+
+  # --- сайт: Angular SSR. Ходит в API через тот же nginx, что и браузер --------
+  web:
+    image: ${WEB_IMAGE:-it-web:latest}
+    container_name: nnir-site
+    environment:
+      NNIR_API_BASE: http://nginx
+      NODE_ENV: production
+    depends_on:
+      - nginx
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: ${WEB_MEM_LIMIT:-512M}
+
+  # --- вход: единственный опубликованный порт ---------------------------------
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: nnir-nginx
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    environment:
+      # Апстримы (см. nginx/default.conf.template). Фильтр не даёт envsubst
+      # съесть $http_host, $uri и прочие переменные nginx.
+      DATA_UPSTREAM: ${DATA_UPSTREAM:-data:8100}
+      API_UPSTREAM: ${API_UPSTREAM:-api:8000}
+      WEB_UPSTREAM: ${WEB_UPSTREAM:-web:4000}
+      NGINX_ENVSUBST_FILTER: '^(DATA|API|WEB)_UPSTREAM$$'
+    volumes:
+      - ../nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ../nginx/nnir_proxy.conf:/etc/nginx/nnir_proxy.conf:ro
+    restart: unless-stopped

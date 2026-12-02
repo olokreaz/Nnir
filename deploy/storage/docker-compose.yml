@@ -1,0 +1,86 @@
+# Склад: Postgres + data (Go). Живёт один, без сборки — только готовый образ.
+#
+# На одной машине этот файл не нужен: там работает общий ../docker-compose.yml.
+# Он для случая «данные уехали на отдельный слабый хост»: файлы, база и стриминг
+# остаются вместе, а «мозг» и сайт живут в deploy/edge.
+#
+#   docker compose --env-file ../.env -f docker-compose.yml up -d
+#
+# Требуется образ data, собранный на машине с тулчейном:
+#   docker save it-data | zstd | ssh storage 'zstd -d | docker load'
+
+name: nnir-storage
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: nnir-postgres
+    environment:
+      POSTGRES_USER: ${NNIR_PG_USER:-nnir}
+      POSTGRES_PASSWORD: ${NNIR_PG_PASSWORD:-nnir}
+      POSTGRES_DB: ${NNIR_PG_DB:-nnir}
+      TZ: ${TZ:-Europe/Moscow}
+    # Настройки под слабый хост: памяти мало, кэш держит ОС, а не postgres.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-128MB}
+      - -c
+      - work_mem=${PG_WORK_MEM:-4MB}
+      - -c
+      - maintenance_work_mem=${PG_MAINTENANCE_MEM:-64MB}
+      - -c
+      - effective_cache_size=${PG_EFFECTIVE_CACHE:-512MB}
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-30}
+    volumes:
+      # bind-монтирование, а не том: бэкап и переезд — обычный rsync.
+      - ${NNIR_PGDATA_DIR:-/srv/nnir/pgdata}:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${NNIR_PG_USER:-nnir} -d ${NNIR_PG_DB:-nnir}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: ${PG_MEM_LIMIT:-512M}
+
+  # --- data: владелец данных, файлов и стриминга -------------------------------
+  data:
+    image: ${DATA_IMAGE:-it-data:latest}
+    container_name: nnir-data
+    environment:
+      NNIR_DATABASE_URL: postgres://${NNIR_PG_USER:-nnir}:${NNIR_PG_PASSWORD:-nnir}@postgres:5432/${NNIR_PG_DB:-nnir}?sslmode=disable
+      NNIR_DATA_TOKEN: ${NNIR_DATA_TOKEN:-nnir-dev-token}
+      NNIR_STREAMS: /srv/streams
+      NNIR_MEDIA_DIR: /srv/media
+      NNIR_ADMIN_EMAIL: ${NNIR_ADMIN_EMAIL:-}
+      # На слабом CPU перекодирование в HLS включать только по необходимости.
+      NNIR_HLS: ${NNIR_HLS:-0}
+      NNIR_JOB_WORKERS: ${NNIR_JOB_WORKERS:-1}
+      NNIR_TORRENT: ${NNIR_TORRENT:-1}
+      NNIR_LOG_LEVEL: ${NNIR_LOG_LEVEL:-info}
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      - ${NNIR_STREAMS_DIR:-/srv/nnir/streams}:/srv/streams
+      - ${NNIR_MEDIA_DIR:-/srv/nnir/media}:/srv/media
+    ports:
+      # Наружу — только для «мозга» с главной машины; закрой firewall-ом.
+      - "${DATA_BIND:-0.0.0.0}:8100:8100"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # /internal/health закрыт токеном — без заголовка вернёт 403.
+      test: ["CMD-SHELL", "wget -q -O /dev/null --header='X-Data-Token: ${NNIR_DATA_TOKEN:-nnir-dev-token}' http://127.0.0.1:8100/internal/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: ${DATA_MEM_LIMIT:-512M}

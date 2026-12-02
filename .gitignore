@@ -26,3 +26,6 @@ assets/img/.mobile-preview.png
 backend/omdb.env
 # Локальные настройки запуска (например NNIR_STREAMS_DIR=/mnt/video) — путь к диску не коммитим.
 .env
+
+# секреты разнесённого стенда (см. deploy/.env.example)
+deploy/.env
