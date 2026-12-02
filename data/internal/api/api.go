@@ -24,9 +24,19 @@ import (
 	"github.com/olokreaz/nnir/data/internal/torrent"
 )
 
+// JobStore — очередь фоновых работ: превью, вебкопии, HLS. Реализуется и общей
+// базой (Store), и очередью в nnir_media (db.Jobs).
+type JobStore interface {
+	ClaimJob(ctx context.Context) (*db.Job, error)
+	FinishJob(ctx context.Context, id int64, jobErr string) error
+	JobCounts(ctx context.Context) (queued, running, failed int, err error)
+	EnqueueJob(ctx context.Context, kind, orderID, file string, episode int) error
+}
+
 type Server struct {
 	cfg     config.Config
 	store   *db.Store
+	jobs    JobStore
 	log     *slog.Logger
 	paths   media.Paths
 	torrent *torrent.RPC
@@ -45,14 +55,19 @@ type regCode struct {
 }
 
 func New(cfg config.Config, store *db.Store, log *slog.Logger) *Server {
-	return &Server{
+	srv := &Server{
 		cfg:   cfg,
 		store: store,
+		jobs:  store,
 		log:   log,
 		paths: media.Paths{FFmpeg: cfg.FFmpegPath, FFprobe: cfg.FFprobePath, Streams: cfg.StreamsDir},
 		regcs: map[string]regCode{},
 	}
+	return srv
 }
+
+// SetJobs переключает очередь работ на другую базу (шаг 9 разделения).
+func (s *Server) SetJobs(jobs JobStore) { s.jobs = jobs }
 
 // Handler собирает маршруты. Пути повторяют FastAPI-версию один в один.
 func (s *Server) Handler() http.Handler {

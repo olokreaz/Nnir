@@ -95,8 +95,10 @@ GET  /internal/capabilities          свободное место, лимит �
   `/api/admin/users` + `PATCH` (бан гасит сессии) обслуживает мозг; список
   заказов — тоже (`GET /api/admin/orders` читает core). В data остались только
   операции с файлами: `DELETE /api/admin/orders/{id}`, `webcopy`, `upload`;
-- осталось: `media_jobs` переключить в `nnir_media`, подписанные HMAC-токены для
-  стриминга, после чего вырезать CRUD из data.
+- очередь работ (`media_jobs`) — сделано: превью/вебкопия/HLS ставятся и берутся
+  в `nnir_media`, `nnir_core.media_jobs` остаётся историческим; `/internal/stats`
+  считает очередь оттуда же;
+- осталось: подписанные HMAC-токены для стриминга, после чего вырезать CRUD из data.
 
 Важно: nginx читает смонтированный `nginx.conf` при старте, поэтому после правки
 конфига нужен `docker exec nnir-nginx nginx -s reload`. `docker compose up -d`

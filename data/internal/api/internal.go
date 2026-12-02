@@ -154,7 +154,10 @@ func (s *Server) iEnqueueJob(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnprocessableEntity, "Нужны orderId и file")
 		return
 	}
-	if err := s.store.EnqueueJob(r.Context(), in.Kind, in.OrderID, in.File, in.Episode); err != nil {
+	// Очередь работ теперь в nnir_media (шаг 9): core получает копию статуса,
+	// но ключ дедупликации у неё свой (kind, order, file) — ставить напрямую
+	// туда нельзя, иначе тот же файл другой серии ловил бы UNIQUE.
+	if err := s.jobs.EnqueueJob(r.Context(), in.Kind, in.OrderID, in.File, in.Episode); err != nil {
 		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
 		return
 	}
@@ -362,12 +365,7 @@ func (s *Server) iHealth(w http.ResponseWriter, r *http.Request) {
 // iStats отдаёт мозгу то, что видит только data: реальный объём папок заказов и
 // состояние очереди работ. Счётчики каталога/пользователей мозг считает сам.
 func (s *Server) iStats(w http.ResponseWriter, r *http.Request) {
-	var queued, running, failed int
-	err := s.store.Pool.QueryRow(r.Context(), `
-		SELECT
-		  (SELECT COUNT(*) FROM media_jobs WHERE status='queued'),
-		  (SELECT COUNT(*) FROM media_jobs WHERE status='running'),
-		  (SELECT COUNT(*) FROM media_jobs WHERE status='error')`).Scan(&queued, &running, &failed)
+	queued, running, failed, err := s.jobs.JobCounts(r.Context())
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
 		return

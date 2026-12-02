@@ -117,13 +117,13 @@ func (m *MediaStore) PatchTask(ctx context.Context, id string, o *OrderInput) {
 }
 
 // EnqueueJob дублирует фоновую работу в nnir_media.
-func (m *MediaStore) EnqueueJob(ctx context.Context, kind, taskID, file string, episode int) {
+func (m *MediaStore) EnqueueJob(ctx context.Context, kind, taskID, file string, episode int) error {
 	if m == nil {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	_, err := m.Pool.Exec(ctx, `
+	tag, err := m.Pool.Exec(ctx, `
 		INSERT INTO media_jobs (kind, task_id, file, episode, status, created_at)
 		SELECT $1::text,$2::text,$3::text,$4::int,'queued',now()
 		WHERE EXISTS (SELECT 1 FROM download_tasks WHERE id = $2::text)
@@ -133,7 +133,18 @@ func (m *MediaStore) EnqueueJob(ctx context.Context, kind, taskID, file string, 
 		kind, taskID, file, episode)
 	if err != nil {
 		log.Printf("media-зеркало: задача %s/%s не поставлена в очередь: %v", taskID, kind, err)
+		return err
 	}
+	if tag.RowsAffected() == 0 {
+		// Задания нет: либо задачи нет в download_tasks, либо работа уже стоит.
+		// Возвращаем ошибку только в первом случае — дубль это норма.
+		var exists bool
+		_ = m.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM download_tasks WHERE id=$1::text)`, taskID).Scan(&exists)
+		if !exists {
+			return fmt.Errorf("задачи %s нет в nnir_media", taskID)
+		}
+	}
+	return nil
 }
 
 // SyncFiles раскладывает снимок files из заказа в media_files.

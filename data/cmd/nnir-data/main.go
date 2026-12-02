@@ -69,6 +69,11 @@ func main() {
 		log.Warn("NNIR_MEDIA_DB_URL не задан — зеркало nnir_media выключено")
 	}
 	srv := api.New(cfg, store, log)
+	// Очередь работ (превью/вебкопия/HLS) переезжает в nnir_media вместе со
+	// скачиванием: воркер берёт задания оттуда, в core дублируется статус.
+	if store.Mirror != nil {
+		srv.SetJobs(db.NewJobs(pool, store.Mirror))
+	}
 	mediaPaths := media.Paths{FFmpeg: cfg.FFmpegPath, FFprobe: cfg.FFprobePath, Streams: cfg.StreamsDir}
 
 	// Торрент-движок: aria2c живёт в этом же контейнере, файлы пишет data.

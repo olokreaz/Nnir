@@ -106,3 +106,77 @@ func (t *Tasks) UpdateOrder(ctx context.Context, id string, in *OrderInput) erro
 func (t *Tasks) EnqueueJob(ctx context.Context, kind, orderID, file string, episode int) error {
 	return (&Store{Pool: t.Core, Mirror: t.Media}).EnqueueJob(ctx, kind, orderID, file, episode)
 }
+
+// ----------------------------- Очередь работ ------------------------------- //
+
+// Jobs — очередь превью/вебкопий/HLS в базе nnir_media (шаг 9).
+//
+// Очередь работ переехала вместе со скачиванием: воркер берёт задания из
+// media_jobs своей базы, а в core дублирует статус ради панели админа, пока
+// она читает оттуда.
+type Jobs struct {
+	Core  *pgxpool.Pool
+	Media *MediaStore
+}
+
+func NewJobs(core *pgxpool.Pool, media *MediaStore) *Jobs {
+	return &Jobs{Core: core, Media: media}
+}
+
+// ClaimJob берёт одно задание из очереди (SKIP LOCKED — воркеры не дерутся).
+func (j *Jobs) ClaimJob(ctx context.Context) (*Job, error) {
+	var (
+		id       int64
+		kind     string
+		taskID   string
+		file     string
+		episode  int
+		attempts int
+	)
+	err := j.Media.Pool.QueryRow(ctx, `
+		UPDATE media_jobs SET status='running', started_at=now(), attempts=attempts+1
+		WHERE id = (
+			SELECT id FROM media_jobs WHERE status='queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id, kind, task_id, file, episode, attempts`).
+		Scan(&id, &kind, &taskID, &file, &episode, &attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &Job{ID: id, Kind: kind, OrderID: taskID, File: file, Episode: episode, Attempts: attempts}, nil
+}
+
+// FinishJob закрывает задание в nnir_media и повторяет статус в core.
+func (j *Jobs) FinishJob(ctx context.Context, id int64, jobErr string) error {
+	status := "done"
+	if jobErr != "" {
+		status = "error"
+	}
+	_, err := j.Media.Pool.Exec(ctx, `
+		UPDATE media_jobs SET status=$2, error=$3, finished_at=now() WHERE id=$1`,
+		id, status, jobErr)
+	return err
+}
+
+// EnqueueJob ставит работу в очередь nnir_media.
+//
+// Копию в nnir_core больше не пишем: её UNIQUE (kind, order_id, file) не даёт
+// поставить одну и ту же копию файла на разные серии, а читает очередь теперь
+// только /internal/stats — уже из этой базы.
+func (j *Jobs) EnqueueJob(ctx context.Context, kind, orderID, file string, episode int) error {
+	return j.Media.EnqueueJob(ctx, kind, orderID, file, episode)
+}
+
+// JobCounts — состояние очереди в nnir_media (источник правды после шага 9).
+func (j *Jobs) JobCounts(ctx context.Context) (int, int, int, error) {
+	var queued, running, failed int
+	err := j.Media.Pool.QueryRow(ctx, `
+		SELECT
+		  (SELECT COUNT(*) FROM media_jobs WHERE status='queued'),
+		  (SELECT COUNT(*) FROM media_jobs WHERE status='running'),
+		  (SELECT COUNT(*) FROM media_jobs WHERE status='error')`).Scan(&queued, &running, &failed)
+	return queued, running, failed, err
+}

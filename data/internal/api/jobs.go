@@ -31,7 +31,7 @@ func (s *Server) jobLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			for {
-				job, err := s.store.ClaimJob(ctx)
+				job, err := s.jobs.ClaimJob(ctx)
 				if errors.Is(err, db.ErrNotFound) {
 					break
 				}
@@ -80,7 +80,7 @@ func (s *Server) runJob(ctx context.Context, job *db.Job) {
 	} else {
 		s.log.Info("job done", "kind", job.Kind, "order", job.OrderID, "ms", time.Since(start).Milliseconds())
 	}
-	if ferr := s.store.FinishJob(ctx, job.ID, msg); ferr != nil {
+	if ferr := s.jobs.FinishJob(ctx, job.ID, msg); ferr != nil {
 		s.log.Error("finish job", "err", ferr)
 	}
 }

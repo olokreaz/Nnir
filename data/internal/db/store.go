@@ -1175,3 +1175,14 @@ func (s *Store) RequeueStale(ctx context.Context) (int, error) {
 	}
 	return int(tag.RowsAffected()), nil
 }
+
+// JobCounts — состояние очереди работ в общей базе (для /internal/stats).
+func (s *Store) JobCounts(ctx context.Context) (int, int, int, error) {
+	var queued, running, failed int
+	err := s.Pool.QueryRow(ctx, `
+		SELECT
+		  (SELECT COUNT(*) FROM media_jobs WHERE status='queued'),
+		  (SELECT COUNT(*) FROM media_jobs WHERE status='running'),
+		  (SELECT COUNT(*) FROM media_jobs WHERE status='error')`).Scan(&queued, &running, &failed)
+	return queued, running, failed, err
+}
