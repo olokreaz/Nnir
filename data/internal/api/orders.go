@@ -35,8 +35,8 @@ func orderDTO(o db.Order) map[string]any {
 		"status":    o.Status,
 		"progress":  o.Progress,
 		// Только имя файла: абсолютный путь на сервере клиенту не нужен и
-		// выдаёт структуру диска.
-		"filePath":     filepath.Base(o.FilePath),
+		// выдаёт структуру диска. Пустой путь отдаём пустой строкой, а не «.».
+		"filePath":     baseName(o.FilePath),
 		"fileSize":     o.FileSize,
 		"preview":      o.Preview,
 		"error":        o.Error,
@@ -52,84 +52,10 @@ func orderDTO(o db.Order) map[string]any {
 	return dto
 }
 
-func (s *Server) myOrders(w http.ResponseWriter, r *http.Request) {
-	u, ok := s.requireUser(w, r, false)
-	if !ok {
-		return
-	}
-	list, err := s.store.OrdersForUser(r.Context(), u.ID)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
-		return
-	}
-	out := make([]map[string]any, 0, len(list))
-	for _, o := range list {
-		out = append(out, orderDTO(o))
-	}
-	writeJSON(w, http.StatusOK, out)
-}
 
 // deleteOrder — пользователь отменяет свой заказ, пока тот не пошёл в работу.
-func (s *Server) deleteOrder(w http.ResponseWriter, r *http.Request) {
-	u, ok := s.requireUser(w, r, false)
-	if !ok {
-		return
-	}
-	o, err := s.store.OrderByID(r.Context(), r.PathValue("id"))
-	if errors.Is(err, db.ErrNotFound) || (err == nil && o.UserID != u.ID) {
-		fail(w, http.StatusNotFound, "Заказ не найден.")
-		return
-	}
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
-		return
-	}
-	switch o.Status {
-	case "pending_approval", "rejected", "error":
-	default:
-		fail(w, http.StatusForbidden, "Заказ уже одобрен админом — удалить может только админ.")
-		return
-	}
-	if err := s.store.DeleteOrder(r.Context(), o.ID); err != nil {
-		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
-		return
-	}
-	s.removeOrderFiles(o.ID)
-	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
-}
 
-func (s *Server) adminOrders(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireAdmin(w, r); !ok {
-		return
-	}
-	list, err := s.store.AllOrders(r.Context())
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
-		return
-	}
-	out := make([]map[string]any, 0, len(list))
-	for _, o := range list {
-		out = append(out, orderDTO(o))
-	}
-	writeJSON(w, http.StatusOK, out)
-}
 
-func (s *Server) adminDeleteOrder(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireAdmin(w, r); !ok {
-		return
-	}
-	id := r.PathValue("id")
-	if _, err := s.tasks.OrderByID(r.Context(), id); errors.Is(err, db.ErrNotFound) {
-		fail(w, http.StatusNotFound, "Заказ не найден.")
-		return
-	}
-	if err := s.tasks.DeleteTask(r.Context(), id); err != nil {
-		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
-		return
-	}
-	s.removeOrderFiles(id)
-	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
-}
 
 // adminWebcopy — вручную поставить сборку браузерной копии в очередь.
 func (s *Server) adminWebcopy(w http.ResponseWriter, r *http.Request) {
@@ -293,6 +219,13 @@ type fileInfo struct {
 	Label   string `json:"label,omitempty"`
 }
 
+func baseName(path string) string {
+	if path == "" {
+		return ""
+	}
+	return filepath.Base(path)
+}
+
 func mustJSON(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -432,12 +365,12 @@ func (s *Server) scheduleMediaJobs(ctx context.Context, orderID string, files []
 		if !filepath.IsAbs(full) {
 			full = filepath.Join(s.cfg.StreamsDir, filepath.FromSlash(f.Rel))
 		}
-		_ = s.store.EnqueueJob(ctx, "preview", orderID, full, f.Episode)
+		_ = s.jobs.EnqueueJob(ctx, "preview", orderID, full, f.Episode)
 		if media.NeedWebCopy(ctx, s.paths, full) {
-			_ = s.store.EnqueueJob(ctx, "webcopy", orderID, full, f.Episode)
+			_ = s.jobs.EnqueueJob(ctx, "webcopy", orderID, full, f.Episode)
 		}
 		if s.cfg.HLSEnabled && media.NeedHLS(ctx, s.paths, full) {
-			_ = s.store.EnqueueJob(ctx, "hls", orderID, full, f.Episode)
+			_ = s.jobs.EnqueueJob(ctx, "hls", orderID, full, f.Episode)
 		}
 	}
 }

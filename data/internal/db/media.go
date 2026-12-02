@@ -207,10 +207,10 @@ func (m *MediaStore) TaskByID(ctx context.Context, id string) (*Order, error) {
 		files    []byte
 	)
 	err := m.Pool.QueryRow(ctx, `
-		SELECT id, owner_id, title_hint, status, progress, file_path, file_size,
+		SELECT id, owner_id, title_hint, episode, status, progress, file_path, file_size,
 		       preview, error, media_info, created_at, updated_at
 		FROM download_tasks WHERE id = $1::text`, id).
-		Scan(&o.ID, &o.UserID, &o.Title, &o.Status, &o.Progress, &filePath, &o.FileSize,
+		Scan(&o.ID, &o.UserID, &o.Title, &o.Episode, &o.Status, &o.Progress, &filePath, &o.FileSize,
 			&o.Preview, &o.Error, &o.MediaInfo, &o.CreatedAt, &o.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -291,4 +291,42 @@ func (m *MediaStore) ArtifactBySHA(ctx context.Context, sha string) (*Artifact, 
 		return nil, err
 	}
 	return &a, nil
+}
+
+// PeekGet — кеш файлов торрента (не старше суток).
+func (m *MediaStore) PeekGet(ctx context.Context, magnet string) ([]byte, bool, error) {
+	if m == nil {
+		return nil, false, nil
+	}
+	var raw []byte
+	err := m.Pool.QueryRow(ctx,
+		`SELECT peek FROM torrent_peek_cache WHERE magnet=$1 AND created_at > now() - interval '24 hours'`,
+		magnet).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return raw, true, nil
+}
+
+// PeekPut — сохранить файлы торрента в кеш.
+func (m *MediaStore) PeekPut(ctx context.Context, magnet string, peek []byte) error {
+	if m == nil {
+		return nil
+	}
+	_, err := m.Pool.Exec(ctx, `
+		INSERT INTO torrent_peek_cache (magnet, peek, created_at) VALUES ($1,$2::jsonb,now())
+		ON CONFLICT (magnet) DO UPDATE SET peek=EXCLUDED.peek, created_at=now()`,
+		magnet, string(peek))
+	return err
+}
+
+// Ping — проверка, что база data отвечает (healthcheck).
+func (m *MediaStore) Ping(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	return m.Pool.Ping(ctx)
 }

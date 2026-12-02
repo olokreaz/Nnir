@@ -375,3 +375,57 @@ async def runs(limit: int = 10) -> list[dict[str, Any]]:
         }
         for r in rows
     ]
+
+
+# ------------------------------- Заказы (запись) ---------------------------- #
+
+INSERT_ORDER_SQL = """
+INSERT INTO orders (id, user_id, title_id, title, episode, source, magnet, status,
+    progress, torrent_size, alternatives, files, created_at, updated_at)
+VALUES ($1::text, $2::text, $3::text, $4::text, COALESCE($5::int,1),
+    COALESCE($6::text,''), COALESCE($7::text,''), COALESCE($8::text,'queued'),
+    COALESCE($9::double precision,0), COALESCE($10::bigint,0),
+    COALESCE($11::jsonb,'[]'::jsonb), COALESCE($12::jsonb,'[]'::jsonb), now(), now())
+ON CONFLICT (id) DO NOTHING
+"""
+
+
+async def insert_order(payload: dict[str, Any]) -> None:
+    """Строка заказа в core; задачу в data ставит отдельный вызов."""
+    async with (await pool()).acquire() as con:
+        await con.execute(
+            INSERT_ORDER_SQL,
+            payload.get("id"),
+            payload.get("userId") or payload.get("user_id"),
+            payload.get("titleId") or payload.get("title_id") or "",
+            payload.get("title") or "",
+            payload.get("episode") or 1,
+            payload.get("source") or "",
+            payload.get("magnet") or "",
+            payload.get("status") or "queued",
+            payload.get("progress"),
+            payload.get("torrentSize") or payload.get("torrent_size") or 0,
+            _jsonb(payload.get("alternatives")) if payload.get("alternatives") is not None else None,
+            None,
+        )
+
+
+async def update_order(order_id: str, patch: dict[str, Any]) -> None:
+    """Точечно менять статус/магнит заказа (одобрение, отказ)."""
+    async with (await pool()).acquire() as con:
+        await con.execute(
+            """UPDATE orders SET
+                   status = COALESCE($2, status),
+                   magnet = COALESCE(NULLIF($3,''), magnet),
+                   updated_at = now()
+               WHERE id = $1""",
+            order_id,
+            patch.get("status"),
+            patch.get("magnet") or "",
+        )
+
+
+async def delete_order(order_id: str) -> None:
+    """Удалить строку заказа (мозг — владелец таблицы orders)."""
+    async with (await pool()).acquire() as con:
+        await con.execute("DELETE FROM orders WHERE id = $1", order_id)

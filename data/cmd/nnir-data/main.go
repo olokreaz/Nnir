@@ -16,6 +16,7 @@ import (
 
 	"github.com/olokreaz/nnir/data/internal/api"
 	"github.com/olokreaz/nnir/data/internal/config"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/olokreaz/nnir/data/internal/db"
 	"github.com/olokreaz/nnir/data/internal/media"
 	"github.com/olokreaz/nnir/data/internal/torrent"
@@ -39,45 +40,57 @@ func main() {
 		}
 	}
 
-	pool, err := db.Open(ctx, cfg.DatabaseURL, 20)
-	if err != nil {
-		log.Error("postgres", "err", err)
-		os.Exit(1)
-	}
-	defer pool.Close()
-
-	if err := db.Migrate(ctx, pool); err != nil {
-		log.Error("миграции", "err", err)
-		os.Exit(1)
-	}
-	log.Info("схема применена")
-
-	store := db.NewStore(pool)
-
-	// Зеркало тяжёлых данных в отдельной базе nnir_media (шаг 1 разделения).
-	// Пока это копия: ошибки зеркала не ломают основной путь.
-	if cfg.MediaDBURL != "" {
-		mstore, err := db.OpenMedia(ctx, cfg.MediaDBURL, 8)
+	// Две базы: своя (nnir_media) — обязательна, общая (nnir_core) — только для
+	// режима без зеркала. С зеркалом data обходится без чужой базы целиком.
+	var pool *pgxpool.Pool
+	if cfg.DatabaseURL != "" {
+		var err error
+		pool, err = db.Open(ctx, cfg.DatabaseURL, 20)
 		if err != nil {
-			log.Error("nnir_media: зеркало не поднялось", "err", err)
+			log.Error("postgres", "err", err)
+			os.Exit(1)
+		}
+		defer pool.Close()
+		if err := db.Migrate(ctx, pool); err != nil {
+			log.Error("миграции", "err", err)
+			os.Exit(1)
+		}
+		log.Info("схема nnir_core применена")
+	} else {
+		log.Info("NNIR_DATABASE_URL не задан — работаем только со своей базой")
+	}
+
+	var mstore *db.MediaStore
+	if cfg.MediaDBURL != "" {
+		var err error
+		mstore, err = db.OpenMedia(ctx, cfg.MediaDBURL, 8)
+		if err != nil {
+			log.Error("nnir_media не поднялась", "err", err)
 			os.Exit(1)
 		}
 		defer mstore.Pool.Close()
-		store.Mirror = mstore
-		log.Info("зеркало nnir_media включено")
-	} else {
-		log.Warn("NNIR_MEDIA_DB_URL не задан — зеркало nnir_media выключено")
+		log.Info("база nnir_media подключена")
 	}
+	if pool == nil && mstore == nil {
+		log.Error("нужна хотя бы одна база: NNIR_MEDIA_DB_URL или NNIR_DATABASE_URL")
+		os.Exit(1)
+	}
+
+	var store *db.Store
+	if pool != nil {
+		store = db.NewStore(pool)
+		if mstore != nil {
+			store.Mirror = mstore // в режиме без зеркала записи идут в core
+		}
+	}
+
 	srv := api.New(cfg, store, log)
-	// Очередь работ (превью/вебкопия/HLS) переезжает в nnir_media вместе со
-	// скачиванием: воркер берёт задания оттуда, в core дублируется статус.
-	if store.Mirror != nil {
-		srv.SetJobs(db.NewJobs(pool, store.Mirror))
-		// Стриминг читает заказ из nnir_media, а не из общей orders.
-		srv.SetTasks(db.NewTasks(pool, store.Mirror))
-		srv.SetAssets(store.Mirror)
-	}
 	mediaPaths := media.Paths{FFmpeg: cfg.FFmpegPath, FFprobe: cfg.FFprobePath, Streams: cfg.StreamsDir}
+	if mstore != nil {
+		srv.SetJobs(db.NewJobs(pool, mstore))
+		srv.SetTasks(db.NewTasks(pool, mstore))
+		srv.SetAssets(mstore)
+	}
 
 	// Торрент-движок: aria2c живёт в этом же контейнере, файлы пишет data.
 	if cfg.TorrentEnabled {
@@ -98,11 +111,12 @@ func main() {
 		}
 		rpc := torrent.NewRPC(cfg.Aria2RPC, cfg.Aria2Secret)
 		srv.SetTorrent(rpc)
-		// С шага 2 очередь скачивания живёт в nnir_media; если зеркало выключено,
-		// воркер работает по-старому с общей базой.
-		var tasks torrent.TaskStore = store
-		if store.Mirror != nil {
-			tasks = db.NewTasks(pool, store.Mirror)
+		// Очередь скачивания: своя база, если она есть (шаг 2 разделения).
+		var tasks torrent.TaskStore
+		if mstore != nil {
+			tasks = db.NewTasks(pool, mstore)
+		} else {
+			tasks = store
 		}
 		worker := &torrent.Worker{
 			Store: tasks, RPC: rpc, Paths: mediaPaths, Log: log, HLS: cfg.HLSEnabled,

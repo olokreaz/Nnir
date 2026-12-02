@@ -113,9 +113,21 @@ GET  /internal/capabilities          свободное место, лимит �
   `DATA.me`/`DATA.title`/`DATA.upsert_titles` больше не вызываются;
 - артефакты — сделано: постеры/кадры/веб-копии учитываются в
   `nnir_media.artifacts` (sha256-дедуп), 364 записи перенесены;
-- осталось: `webcopy`/`upload`/`DELETE` админки перевести на задачи, после чего
-  вырезать из data CRUD (titles, users, orders, favorites, comments,
-  watch_progress, activity) и убрать `NNIR_DATABASE_URL` из его окружения.
+- админские операции с файлами — сделано: `DELETE`, `webcopy` и `upload` работают
+  через `download_tasks` (`s.tasks`), каталог им больше не нужен — название для
+  загрузки приходит подсказкой `?title=`;
+- удалено: `auth.go`, `userdata.go`, `titles.go`, `admin.go` и одиннадцать
+  внутренних маршрутов (`/internal/titles*`, `/internal/external-titles*`,
+  `/internal/discover/*`) — мозг их больше не вызывает;
+- `NNIR_DATABASE_URL` у data отключён: заказ пишет мозг (`core_catalog.insert_order`),
+  задача создаётся в `nnir_media`; прогресс идёт только в задачу, а список
+  заказов собирается слиянием строки core и состояния задачи (`/internal/tasks`);
+  удаление заказа — строка у мозга, файлы через `DELETE /internal/tasks/{id}`;
+  сессии data спрашивает у мозга, своей таблицы не имеет.
+
+Итог: data работает на одной своей базе. Режим без зеркала (только
+`NNIR_DATABASE_URL`) сохранён как аварийный — код `*db.Store` остаётся, но при
+заданном `NNIR_MEDIA_DB_URL` не используется.
 
 Отдельно исправлено в nginx: апстримы заданы переменными с `resolver 127.0.0.11`,
 а не блоками `upstream`. Раньше адрес контейнера запоминался на старте, и после

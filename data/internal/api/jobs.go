@@ -88,7 +88,7 @@ func (s *Server) runJob(ctx context.Context, job *db.Job) {
 
 // markMediaInfo сливает отметку о готовности в orders.media_info.
 func (s *Server) markMediaInfo(ctx context.Context, job *db.Job, patch map[string]any) error {
-	o, err := s.store.OrderByID(ctx, job.OrderID)
+	o, err := s.tasks.OrderByID(ctx, job.OrderID)
 	if err != nil {
 		return err
 	}
@@ -114,5 +114,5 @@ func (s *Server) markMediaInfo(ctx context.Context, job *db.Job, patch map[strin
 	if err != nil {
 		return err
 	}
-	return s.store.UpdateOrder(ctx, o.ID, &db.OrderInput{MediaInfo: &raw})
+	return s.tasks.UpdateOrder(ctx, o.ID, &db.OrderInput{MediaInfo: &raw})
 }

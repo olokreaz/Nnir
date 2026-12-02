@@ -102,8 +102,10 @@ func Load() (Config, error) {
 		Aria2Bin:       env("NNIR_ARIA2_BIN", "aria2c"),
 		StallSeconds:   envInt("NNIR_STALL_SECONDS", 90),
 	}
-	if cfg.DatabaseURL == "" {
-		return cfg, fmt.Errorf("NNIR_DATABASE_URL не задан")
+	// Нужна хотя бы одна база. Со своей (nnir_media) общая nnir_core не нужна:
+	// задачи, работы, артефакты и кеш торрентов живут там.
+	if cfg.DatabaseURL == "" && cfg.MediaDBURL == "" {
+		return cfg, fmt.Errorf("не задана ни одна база: нужен NNIR_MEDIA_DB_URL (или NNIR_DATABASE_URL)")
 	}
 	var err error
 	if cfg.MediaDir, err = filepath.Abs(cfg.MediaDir); err != nil {

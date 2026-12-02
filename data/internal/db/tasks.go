@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"path/filepath"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -88,23 +89,60 @@ func (t *Tasks) ClaimQueuedOrder(ctx context.Context) (*Order, error) {
 	}, nil
 }
 
-// UpdateOrder пишет прогресс в nnir_media (источник правды) и дублирует в
-// nnir_core, чтобы UI продолжал показывать статус. Ошибка дубля не критична.
+// UpdateOrder пишет прогресс только в nnir_media: это источник правды.
+// UI получает статус из задач через /internal/tasks — дублировать в nnir_core
+// больше не нужно, и data не трогает чужую базу.
 func (t *Tasks) UpdateOrder(ctx context.Context, id string, in *OrderInput) error {
 	t.Media.PatchTask(ctx, id, in)
-	if t.Core != nil {
-		// Mirror здесь не нужен: в nnir_media уже записали выше.
-		if err := (&Store{Pool: t.Core}).UpdateOrder(ctx, id, in); err != nil && !errors.Is(err, ErrNotFound) {
-			log.Printf("задачи: обновление %s в nnir_core не удалось: %v", id, err)
-		}
-	}
 	return nil
+}
+
+// TasksByIDs — состояние задач для списка заказов в мозге.
+func (t *Tasks) TasksByIDs(ctx context.Context, ids []string) ([]map[string]any, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := t.Media.Pool.Query(ctx, `
+		SELECT id, status, progress, file_path, file_size, preview, error, media_info, updated_at
+		FROM download_tasks WHERE id = ANY($1::text[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var (
+			id, status, filePath, preview, errText string
+			progress                               float64
+			size                                   int64
+			mediaInfo                              []byte
+			updatedAt                              time.Time
+		)
+		if err := rows.Scan(&id, &status, &progress, &filePath, &size, &preview, &errText, &mediaInfo, &updatedAt); err != nil {
+			return nil, err
+		}
+		name := ""
+		if filePath != "" {
+			name = filepath.Base(filePath)
+		}
+		item := map[string]any{
+			"id": id, "status": status, "progress": progress,
+			"filePath": name, "fileSize": size,
+			"preview": preview, "error": errText, "updatedAt": updatedAt,
+		}
+		if len(mediaInfo) > 0 {
+			item["mediaInfo"] = mediaInfo
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 // EnqueueJob ставит фоновую работу; очередь работ пока живёт в nnir_core,
 // а копия пишется в nnir_media для будущего переезда.
 func (t *Tasks) EnqueueJob(ctx context.Context, kind, orderID, file string, episode int) error {
-	return (&Store{Pool: t.Core, Mirror: t.Media}).EnqueueJob(ctx, kind, orderID, file, episode)
+	// Очередь работ тоже в nnir_media — core тут не нужен.
+	return t.Media.EnqueueJob(ctx, kind, orderID, file, episode)
 }
 
 // ----------------------------- Очередь работ ------------------------------- //
@@ -201,13 +239,9 @@ func (t *Tasks) CreateTask(ctx context.Context, o *OrderInput) error {
 	return nil
 }
 
-// DeleteTask убирает задачу из nnir_media (источник правды) и из core, если он есть.
+// DeleteTask убирает задачу из nnir_media. Строку заказа в nnir_core удаляет
+// мозг — это его домен; data только прекращает качать и хранить файлы.
 func (t *Tasks) DeleteTask(ctx context.Context, id string) error {
 	t.Media.DeleteTask(ctx, id)
-	if t.Core != nil {
-		if _, err := t.Core.Exec(ctx, `DELETE FROM orders WHERE id = $1`, id); err != nil {
-			log.Printf("задачи: строка %s в nnir_core не удалена: %v", id, err)
-		}
-	}
 	return nil
 }

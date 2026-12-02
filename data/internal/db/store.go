@@ -1191,3 +1191,39 @@ func (s *Store) JobCounts(ctx context.Context) (int, int, int, error) {
 func (s *Store) CreateTask(ctx context.Context, o *OrderInput) error { return s.CreateOrder(ctx, o) }
 
 func (s *Store) DeleteTask(ctx context.Context, id string) error { return s.DeleteOrder(ctx, id) }
+
+// Ping — реализация интерфейса api.AssetStore для общей базы.
+func (s *Store) Ping(ctx context.Context) error { return s.Pool.Ping(ctx) }
+
+// TasksByIDs — реализация api.TaskReader для общей базы (режим без зеркала).
+func (s *Store) TasksByIDs(ctx context.Context, ids []string) ([]map[string]any, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT id, status, progress, file_path, file_size, preview, error, media_info
+		FROM orders WHERE id = ANY($1::text[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var (
+			id, status, filePath, preview, errText string
+			progress                               float64
+			size                                   int64
+			mediaInfo                              []byte
+		)
+		if err := rows.Scan(&id, &status, &progress, &filePath, &size, &preview, &errText, &mediaInfo); err != nil {
+			return nil, err
+		}
+		item := map[string]any{"id": id, "status": status, "progress": progress,
+			"fileSize": size, "preview": preview, "error": errText}
+		if len(mediaInfo) > 0 {
+			item["mediaInfo"] = mediaInfo
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}

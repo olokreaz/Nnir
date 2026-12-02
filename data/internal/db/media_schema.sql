@@ -95,3 +95,10 @@ CREATE TABLE IF NOT EXISTS artifacts (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_artifacts_sha ON artifacts(sha256);
+
+-- Кеш «заглянуть в торрент»: magnet → список файлов. Живёт рядом с задачами.
+CREATE TABLE IF NOT EXISTS torrent_peek_cache (
+    magnet     TEXT PRIMARY KEY,
+    peek       JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

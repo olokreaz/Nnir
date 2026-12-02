@@ -244,3 +244,16 @@ def runs(limit: int = 10) -> list[dict]:
 def stats() -> dict:
     """Сводка data: объём папок заказов и состояние очереди работ."""
     return _request("GET", "/internal/stats") or {}
+
+
+def tasks(ids: list[str]) -> list[dict]:
+    """Состояние задач из nnir_media: статус, прогресс, файлы."""
+    if not ids:
+        return []
+    q = urllib.parse.quote(",".join(ids))
+    return _request("GET", f"/internal/tasks?ids={q}") or []
+
+
+def delete_task(order_id: str) -> None:
+    """Снять задачу в data: файлы и папку удаляет он сам."""
+    _request("DELETE", f"/internal/tasks/{urllib.parse.quote(order_id)}")

@@ -1562,6 +1562,8 @@ async def order_torrent(body: OrderIn, request: Request) -> dict:
         "torrentSize": best.get("sizeBytes") or 0,
         "alternatives": alternatives,
     }
+    # Заказ — домен мозга (nnir_core), задача — домен data (nnir_media).
+    await CAT.insert_order(payload)
     try:
         order = DATA.create_order(payload)
     except DATA.DataError as e:
@@ -1582,6 +1584,7 @@ async def admin_approve(order_id: str, body: ApproveIn, request: Request) -> dic
     patch: dict[str, Any] = {"status": "queued"}
     if body.magnet.strip():
         patch["magnet"] = body.magnet.strip()
+    await CAT.update_order(order_id, patch)
     try:
         order = DATA.patch_order(order_id, patch)
     except DATA.DataError as e:
@@ -1594,6 +1597,7 @@ async def admin_approve(order_id: str, body: ApproveIn, request: Request) -> dic
 @app.post("/api/admin/orders/{order_id}/reject")
 async def admin_reject(order_id: str, request: Request) -> dict:
     await admin_user(request)
+    await CAT.update_order(order_id, {"status": "rejected"})
     try:
         order = DATA.patch_order(order_id, {"status": "rejected"})
     except DATA.DataError as e:
@@ -2261,6 +2265,40 @@ def _order_dto(r) -> dict:
     return dto
 
 
+async def _merge_task_state(items: list[dict]) -> list[dict]:
+    """Подмешать состояние задач из data: прогресс и статус живут там.
+
+    Строка заказа хранит только то, что создал мозг (кто, что, статус
+    модерации); качает и обновляет прогресс data — она источник правды.
+    """
+    if not items:
+        return items
+    ids = [o["id"] for o in items]
+    try:
+        tasks = await asyncio.to_thread(DATA.tasks, ids)
+    except Exception as exc:  # noqa: BLE001 — data может быть недоступна
+        log.warning("заказы: состояние задач не получено (%s)", exc)
+        return items
+    state = {t.get("id"): t for t in tasks if t.get("id")}
+    for o in items:
+        t = state.get(o["id"])
+        if not t:
+            continue
+        o["status"] = t.get("status") or o["status"]
+        o["progress"] = float(t.get("progress") or 0)
+        if t.get("filePath"):
+            o["filePath"] = t["filePath"]
+        if t.get("fileSize"):
+            o["fileSize"] = t["fileSize"]
+        if t.get("preview"):
+            o["preview"] = t["preview"]
+        if t.get("error"):
+            o["error"] = t["error"]
+        if t.get("mediaInfo"):
+            o["mediaInfo"] = t["mediaInfo"]
+    return items
+
+
 @app.get("/api/orders")
 async def my_orders(request: Request) -> list[dict]:
     user = await _session_user(request)
@@ -2268,7 +2306,7 @@ async def my_orders(request: Request) -> list[dict]:
         rows = await con.fetch(
             ORDER_COLUMNS + " WHERE o.user_id = $1 ORDER BY o.created_at DESC", user["id"]
         )
-    return [_order_dto(r) for r in rows]
+    return await _merge_task_state([_order_dto(r) for r in rows])
 
 
 @app.delete("/api/orders/{order_id}")
@@ -2360,13 +2398,29 @@ async def admin_stats(request: Request) -> dict:
     return stats
 
 
+@app.delete("/api/admin/orders/{order_id}")
+async def admin_delete_order(order_id: str, request: Request) -> dict:
+    """Удаление заказа: строка в nnir_core у мозга, файлы и задача — у data."""
+    await _require_admin(request)
+    async with (await core_db.pool()).acquire() as con:
+        row = await con.fetchrow("SELECT id FROM orders WHERE id = $1", order_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден.")
+    await CAT.delete_order(order_id)
+    try:
+        await asyncio.to_thread(DATA.delete_task, order_id)
+    except Exception as exc:  # noqa: BLE001 — data может быть недоступна
+        log.warning("удаление задачи %s: data не ответила (%s)", order_id, exc)
+    return {"deleted": True}
+
+
 @app.get("/api/admin/orders")
 async def admin_orders(request: Request) -> list[dict]:
     """Все заказы с именами владельцев — только чтение, файлы остаются у data."""
     await _require_admin(request)
     async with (await core_db.pool()).acquire() as con:
         rows = await con.fetch(ORDER_COLUMNS + " ORDER BY o.created_at DESC")
-    return [_order_dto(r) for r in rows]
+    return await _merge_task_state([_order_dto(r) for r in rows])
 
 
 @app.get("/api/admin/users")

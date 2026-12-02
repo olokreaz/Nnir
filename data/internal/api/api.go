@@ -39,13 +39,18 @@ type JobStore interface {
 type TaskReader interface {
 	OrderByID(ctx context.Context, id string) (*db.Order, error)
 	CreateTask(ctx context.Context, o *db.OrderInput) error
+	UpdateOrder(ctx context.Context, id string, in *db.OrderInput) error
 	DeleteTask(ctx context.Context, id string) error
+	TasksByIDs(ctx context.Context, ids []string) ([]map[string]any, error)
 }
 
 // AssetStore — учёт артефактов на диске (постеры, кадры, веб-копии).
 type AssetStore interface {
 	PutArtifact(ctx context.Context, a *db.Artifact) error
 	ArtifactBySHA(ctx context.Context, sha string) (*db.Artifact, error)
+	PeekGet(ctx context.Context, magnet string) ([]byte, bool, error)
+	PeekPut(ctx context.Context, magnet string, peek []byte) error
+	Ping(ctx context.Context) error
 }
 
 // usageCache — кеш объёма папок заказов: обход диска дешёвый, но не на каждый
@@ -110,8 +115,8 @@ func (s *Server) Handler() http.Handler {
 
 	// --- Пользовательские данные ---
 
-	// --- Заказы: чтение и удаление (создание — «мозг», там поиск раздачи) ---
-	mux.HandleFunc("DELETE /api/admin/orders/{id}", s.adminDeleteOrder)
+	// --- Работа с файлами заказа: перекодировка и загрузка. Удаление заказа
+	// (строка в nnir_core + задача) делает мозг через /internal/tasks/{id}. ---
 	mux.HandleFunc("POST /api/admin/orders/{id}/webcopy", s.adminWebcopy)
 	mux.HandleFunc("POST /api/admin/upload", s.adminUpload)
 
@@ -130,8 +135,8 @@ func (s *Server) Handler() http.Handler {
 	// --- Внутренний API для «мозга» ---
 	mux.HandleFunc("POST /internal/orders", s.requireInternal(s.iCreateOrder))
 	mux.HandleFunc("PATCH /internal/orders/{id}", s.requireInternal(s.iPatchOrder))
-	mux.HandleFunc("GET /internal/orders", s.requireInternal(s.iListOrders))
-	mux.HandleFunc("GET /internal/orders/{id}", s.requireInternal(s.iOrder))
+	mux.HandleFunc("DELETE /internal/tasks/{id}", s.requireInternal(s.iDeleteTask))
+	mux.HandleFunc("GET /internal/tasks", s.requireInternal(s.iTasks))
 	mux.HandleFunc("POST /internal/jobs", s.requireInternal(s.iEnqueueJob))
 	mux.HandleFunc("POST /internal/assets/fetch", s.requireInternal(s.iFetchAsset))
 	mux.HandleFunc("GET /internal/peek", s.requireInternal(s.iPeekGet))
@@ -139,7 +144,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /internal/stats", s.requireInternal(s.iStats))
 	mux.HandleFunc("GET /internal/health", s.requireInternal(s.iHealth))
 	mux.HandleFunc("POST /internal/torrent/peek", s.requireInternal(s.iTorrentPeek))
-	mux.HandleFunc("POST /internal/activity", s.requireInternal(s.iActivity))
 
 	return s.withMiddleware(mux)
 }
@@ -294,16 +298,19 @@ func (s *Server) userByToken(ctx context.Context, token string) (*db.User, error
 	if token == "" {
 		return nil, errUnauthorized
 	}
-	// Сначала спрашиваем мозг (он владелец сессий); если он недоступен —
-	// падаем обратно на свою таблицу, чтобы стриминг не умер вместе с api.
+	// Сессии принадлежат мозгу. Своей таблицы у data больше нет: если мозг
+	// недоступен, честно отказываем (401), а не ищем в чужой базе.
 	if s.cfg.BrainURL != "" {
 		if u, err := s.brainUser(ctx, token); err == nil {
 			return u, nil
 		} else if errors.Is(err, errUnauthorized) {
 			return nil, errUnauthorized
 		} else {
-			s.log.Warn("сессия через мозг недоступна, смотрю свою таблицу", "err", err)
+			s.log.Warn("сессия через мозг недоступна", "err", err)
 		}
+	}
+	if s.store == nil {
+		return nil, errUnauthorized
 	}
 	u, err := s.store.UserBySession(ctx, token)
 	if err != nil {
