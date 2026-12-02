@@ -30,6 +30,7 @@ type Server struct {
 	log     *slog.Logger
 	paths   media.Paths
 	torrent *torrent.RPC
+	usage   usageCache
 	regMu   sync.Mutex
 	regcs   map[string]regCode
 	hlsDir  string // корень HLS-раздач (внутри Streams)

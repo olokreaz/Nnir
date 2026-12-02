@@ -1,12 +1,66 @@
 package api
 
 import (
+	"context"
 	"errors"
+	"io/fs"
 	"net/http"
+	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/olokreaz/nnir/data/internal/db"
 )
+
+// Объём заказов считается обходом папок: в базе нет размеров веб-копий, HLS и
+// превью, а именно они и занимают место. Обход дешёвый (метаданные), но на
+// сотнях тысяч файлов его не хочется повторять на каждое открытие панели —
+// держим результат минуту.
+type usageCache struct {
+	mu   sync.Mutex
+	at   time.Time
+	size int64
+}
+
+func (s *Server) diskUsage(ctx context.Context) int64 {
+	s.usage.mu.Lock()
+	if time.Since(s.usage.at) < time.Minute {
+		v := s.usage.size
+		s.usage.mu.Unlock()
+		return v
+	}
+	s.usage.mu.Unlock()
+
+	paths, err := s.store.OrderDirs(ctx)
+	if err != nil {
+		return 0
+	}
+	root := filepath.Clean(s.cfg.StreamsDir) + string(filepath.Separator)
+	seen := make(map[string]bool, len(paths))
+	var total int64
+	for _, p := range paths {
+		dir := filepath.Dir(p)
+		if seen[dir] || !strings.HasPrefix(dir+string(filepath.Separator), root) {
+			continue
+		}
+		seen[dir] = true
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d == nil || d.IsDir() {
+				return nil
+			}
+			if info, err := d.Info(); err == nil {
+				total += info.Size()
+			}
+			return nil
+		})
+	}
+
+	s.usage.mu.Lock()
+	s.usage.size, s.usage.at = total, time.Now()
+	s.usage.mu.Unlock()
+	return total
+}
 
 // AdminUserDTO — строка списка пользователей для админки.
 type AdminUserDTO struct {
@@ -104,5 +158,7 @@ func (s *Server) adminStats(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "Не удалось собрать статистику")
 		return
 	}
+	// Реальный объём папок заказов (видео + веб-копии + HLS + превью).
+	stats.Bytes = s.diskUsage(r.Context())
 	writeJSON(w, http.StatusOK, stats)
 }

@@ -46,9 +46,14 @@
 
       <!-- Диск -->
       <div class="rounded-2xl bg-surface border border-border p-5">
-        <div class="text-xs text-mute mb-1">Занято скачанным</div>
+        <div class="text-xs text-mute mb-1">Занято на диске</div>
         <div class="text-3xl font-bold">{{ bytes(s.bytes) }}</div>
-        <div class="mt-1 text-[11px] text-mute">суммарный размер готовых заказов</div>
+        <div class="mt-1 text-[11px] text-mute">
+          папки заказов целиком: видео, веб-копии, HLS, кадры
+        </div>
+        <div class="mt-1 text-[11px] text-mute/80">
+          по метаданным: {{ bytes(s.filesBytes) }}
+        </div>
       </div>
 
       <!-- Очередь медиа -->

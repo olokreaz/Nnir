@@ -165,7 +165,9 @@ type Stats struct {
 	Ready       int   `json:"ready"`
 	Errors      int   `json:"errors"`
 	Rejected    int   `json:"rejected"`
-	Bytes       int64 `json:"bytes"`
+	MainBytes   int64 `json:"mainBytes"`  // SUM(file_size): только основной файл заказа
+	FilesBytes  int64 `json:"filesBytes"` // SUM по files: все серии из метаданных
+	Bytes       int64 `json:"bytes"`      // реальный объём папок (считает API)
 	JobsQueued  int   `json:"jobsQueued"`
 	JobsRunning int   `json:"jobsRunning"`
 	JobsError   int   `json:"jobsErrors"`
@@ -186,16 +188,36 @@ func (s *Store) Stats(ctx context.Context) (*Stats, error) {
 		  (SELECT COUNT(*) FROM orders WHERE status = 'error'),
 		  (SELECT COUNT(*) FROM orders WHERE status = 'rejected'),
 		  (SELECT COALESCE(SUM(file_size), 0) FROM orders WHERE status = 'ready'),
+		  (SELECT COALESCE(SUM((f->>'size')::bigint), 0) FROM orders, jsonb_array_elements(orders.files) f
+		     WHERE orders.status = 'ready'),
 		  (SELECT COUNT(*) FROM media_jobs WHERE status = 'queued'),
 		  (SELECT COUNT(*) FROM media_jobs WHERE status = 'running'),
 		  (SELECT COUNT(*) FROM media_jobs WHERE status = 'error')
 	`).Scan(&st.Users, &st.Admins, &st.Banned, &st.Titles, &st.Orders, &st.Active,
-		&st.Pending, &st.Ready, &st.Errors, &st.Rejected, &st.Bytes,
+		&st.Pending, &st.Ready, &st.Errors, &st.Rejected, &st.MainBytes, &st.FilesBytes,
 		&st.JobsQueued, &st.JobsRunning, &st.JobsError)
 	if err != nil {
 		return nil, err
 	}
 	return &st, nil
+}
+
+// OrderDirs — пути файлов заказов: по ним считается реальный объём на диске.
+func (s *Store) OrderDirs(ctx context.Context) ([]string, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT file_path FROM orders WHERE file_path <> ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 // CountTitles — сколько тайтлов в каталоге (для дашборда админки).

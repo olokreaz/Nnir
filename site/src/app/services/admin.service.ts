@@ -15,7 +15,12 @@ export interface AdminStats {
   ready: number;
   errors: number;
   rejected: number;
+  /** Реальный объём папок заказов (видео, веб-копии, HLS, превью). */
   bytes: number;
+  /** Сумма размеров файлов из метаданных заказов (все серии). */
+  filesBytes: number;
+  /** Сумма file_size — только основной файл каждого заказа. */
+  mainBytes: number;
   jobsQueued: number;
   jobsRunning: number;
   jobsErrors: number;
