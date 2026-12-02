@@ -40,11 +40,18 @@ type TaskReader interface {
 	OrderByID(ctx context.Context, id string) (*db.Order, error)
 }
 
+// AssetStore — учёт артефактов на диске (постеры, кадры, веб-копии).
+type AssetStore interface {
+	PutArtifact(ctx context.Context, a *db.Artifact) error
+	ArtifactBySHA(ctx context.Context, sha string) (*db.Artifact, error)
+}
+
 type Server struct {
 	cfg     config.Config
 	store   *db.Store
 	jobs    JobStore
 	tasks   TaskReader
+	assets  AssetStore
 	log     *slog.Logger
 	paths   media.Paths
 	torrent *torrent.RPC
@@ -66,8 +73,9 @@ func New(cfg config.Config, store *db.Store, log *slog.Logger) *Server {
 	srv := &Server{
 		cfg:   cfg,
 		store: store,
-		jobs:  store,
-		tasks: store,
+		jobs:   store,
+		tasks:  store,
+		assets: store,
 		log:   log,
 		paths: media.Paths{FFmpeg: cfg.FFmpegPath, FFprobe: cfg.FFprobePath, Streams: cfg.StreamsDir},
 		regcs: map[string]regCode{},
@@ -80,6 +88,9 @@ func (s *Server) SetJobs(jobs JobStore) { s.jobs = jobs }
 
 // SetTasks переключает чтение заказов для стриминга на базу data (шаг 11).
 func (s *Server) SetTasks(tasks TaskReader) { s.tasks = tasks }
+
+// SetAssets переключает учёт артефактов на базу data (шаг 15).
+func (s *Server) SetAssets(assets AssetStore) { s.assets = assets }
 
 // Handler собирает маршруты. Пути повторяют FastAPI-версию один в один.
 func (s *Server) Handler() http.Handler {

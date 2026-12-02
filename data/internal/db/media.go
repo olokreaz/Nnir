@@ -252,3 +252,42 @@ func (m *MediaStore) TaskByID(ctx context.Context, id string) (*Order, error) {
 	}
 	return &o, nil
 }
+
+// PutArtifact — запись артефакта в базу data (постеры, кадры, веб-копии).
+func (m *MediaStore) PutArtifact(ctx context.Context, a *Artifact) error {
+	if m == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_, err := m.Pool.Exec(ctx, `
+		INSERT INTO artifacts (id, kind, owner, key, path, mime, width, height, bytes, sha256, source_url, created_at)
+		VALUES ($1,$2,$3,$4,$5,COALESCE($6,''),$7,$8,$9,COALESCE($10,''),COALESCE($11,''),now())
+		ON CONFLICT (id) DO UPDATE SET
+			path = EXCLUDED.path, mime = EXCLUDED.mime, width = EXCLUDED.width, height = EXCLUDED.height,
+			bytes = EXCLUDED.bytes, sha256 = EXCLUDED.sha256, source_url = EXCLUDED.source_url`,
+		a.ID, a.Kind, a.Owner, a.Key, a.Path, a.Mime, a.Width, a.Height, a.Bytes, a.SHA256, a.SourceURL)
+	return err
+}
+
+// ArtifactBySHA ищет уже скачанный файл с тем же содержимым.
+func (m *MediaStore) ArtifactBySHA(ctx context.Context, sha string) (*Artifact, error) {
+	if m == nil {
+		return nil, ErrNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var a Artifact
+	err := m.Pool.QueryRow(ctx, `
+		SELECT id, kind, owner, key, path, mime, width, height, bytes, sha256, source_url
+		FROM artifacts WHERE sha256 = $1 LIMIT 1`, sha).
+		Scan(&a.ID, &a.Kind, &a.Owner, &a.Key, &a.Path, &a.Mime, &a.Width, &a.Height,
+			&a.Bytes, &a.SHA256, &a.SourceURL)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}

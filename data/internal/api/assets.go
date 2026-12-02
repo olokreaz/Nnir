@@ -119,7 +119,7 @@ func (s *Server) iFetchAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	// Один и тот же файл по разным адресам — не качаем дважды.
 	reused := false
-	if prev, err := s.store.ArtifactBySHA(r.Context(), sha); err == nil && prev.Path != rel {
+	if prev, err := s.assets.ArtifactBySHA(r.Context(), sha); err == nil && prev.Path != rel {
 		if _, statErr := os.Stat(filepath.Join(s.cfg.MediaDir, filepath.FromSlash(prev.Path))); statErr == nil {
 			rel = prev.Path
 			full = filepath.Join(s.cfg.MediaDir, filepath.FromSlash(prev.Path))
@@ -137,7 +137,7 @@ func (s *Server) iFetchAsset(w http.ResponseWriter, r *http.Request) {
 		ID: in.Kind + ":" + in.Owner + ":" + in.Key, Kind: in.Kind, Owner: in.Owner, Key: in.Key,
 		Path: rel, Mime: contentTypeOf(raw, ext), Bytes: int64(len(raw)), SHA256: sha, SourceURL: in.URL,
 	}
-	if err := s.store.PutArtifact(r.Context(), art); err != nil {
+	if err := s.assets.PutArtifact(r.Context(), art); err != nil {
 		s.log.Error("artifact", "err", err)
 		fail(w, http.StatusInternalServerError, "Не удалось записать артефакт")
 		return

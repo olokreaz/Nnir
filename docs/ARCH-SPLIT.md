@@ -111,6 +111,8 @@ GET  /internal/capabilities          свободное место, лимит �
 - запись каталога и журнал наполнения — сделано: мозг пишет/читает `titles`,
   `external_titles`, `discover_seen`, `discover_runs` сам (`core_catalog.py`),
   `DATA.me`/`DATA.title`/`DATA.upsert_titles` больше не вызываются;
+- артефакты — сделано: постеры/кадры/веб-копии учитываются в
+  `nnir_media.artifacts` (sha256-дедуп), 364 записи перенесены;
 - осталось: `webcopy`/`upload`/`DELETE` админки перевести на задачи, после чего
   вырезать из data CRUD (titles, users, orders, favorites, comments,
   watch_progress, activity) и убрать `NNIR_DATABASE_URL` из его окружения.

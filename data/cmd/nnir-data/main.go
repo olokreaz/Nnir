@@ -75,6 +75,7 @@ func main() {
 		srv.SetJobs(db.NewJobs(pool, store.Mirror))
 		// Стриминг читает заказ из nnir_media, а не из общей orders.
 		srv.SetTasks(db.NewTasks(pool, store.Mirror))
+		srv.SetAssets(store.Mirror)
 	}
 	mediaPaths := media.Paths{FFmpeg: cfg.FFmpegPath, FFprobe: cfg.FFprobePath, Streams: cfg.StreamsDir}
 

@@ -77,3 +77,21 @@ CREATE TABLE IF NOT EXISTS assets (
 -- существующую таблицу).
 ALTER TABLE download_tasks ADD COLUMN IF NOT EXISTS episode INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE download_tasks ADD COLUMN IF NOT EXISTS torrent_size BIGINT NOT NULL DEFAULT 0;
+
+-- Артефакты (постеры, кадры, веб-копии, HLS) — те же поля, что в прежней
+-- таблице artifacts: пути и sha256 нужны, чтобы не качать одно и то же дважды.
+CREATE TABLE IF NOT EXISTS artifacts (
+    id         TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    owner      TEXT NOT NULL DEFAULT '',
+    key        TEXT NOT NULL DEFAULT '',
+    path       TEXT NOT NULL,
+    mime       TEXT NOT NULL DEFAULT '',
+    width      INTEGER,
+    height     INTEGER,
+    bytes      BIGINT NOT NULL DEFAULT 0,
+    sha256     TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_sha ON artifacts(sha256);
