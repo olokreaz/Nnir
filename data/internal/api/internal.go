@@ -3,7 +3,10 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -351,4 +354,65 @@ func (s *Server) iHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "ok", "service": "nnir-data", "streams": s.cfg.StreamsDir, "media": s.cfg.MediaDir,
 	})
+}
+
+
+// ------------------------------- Статистика -------------------------------- //
+
+// iStats отдаёт мозгу то, что видит только data: реальный объём папок заказов и
+// состояние очереди работ. Счётчики каталога/пользователей мозг считает сам.
+func (s *Server) iStats(w http.ResponseWriter, r *http.Request) {
+	var queued, running, failed int
+	err := s.store.Pool.QueryRow(r.Context(), `
+		SELECT
+		  (SELECT COUNT(*) FROM media_jobs WHERE status='queued'),
+		  (SELECT COUNT(*) FROM media_jobs WHERE status='running'),
+		  (SELECT COUNT(*) FROM media_jobs WHERE status='error')`).Scan(&queued, &running, &failed)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bytes":       s.streamsUsage(),
+		"jobsQueued":  queued,
+		"jobsRunning": running,
+		"jobsErrors":  failed,
+	})
+}
+
+// streamsUsage — сумма всех файлов в папках заказов, с кешем на минуту.
+// Считаем по каталогам на диске, а не по метаданным: в заказе лежит только
+// основной файл, а сериал занимает в разы больше (веб-копии, HLS, превью).
+func (s *Server) streamsUsage() int64 {
+	s.usage.mu.Lock()
+	if time.Since(s.usage.at) < time.Minute {
+		v := s.usage.size
+		s.usage.mu.Unlock()
+		return v
+	}
+	s.usage.mu.Unlock()
+
+	var total int64
+	entries, err := os.ReadDir(s.cfg.StreamsDir)
+	if err == nil {
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			_ = filepath.WalkDir(filepath.Join(s.cfg.StreamsDir, e.Name()),
+				func(_ string, d fs.DirEntry, err error) error {
+					if err != nil || d == nil || d.IsDir() {
+						return nil
+					}
+					if info, ierr := d.Info(); ierr == nil {
+						total += info.Size()
+					}
+					return nil
+				})
+		}
+	}
+	s.usage.mu.Lock()
+	s.usage.size, s.usage.at = total, time.Now()
+	s.usage.mu.Unlock()
+	return total
 }

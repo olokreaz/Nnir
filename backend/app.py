@@ -2253,6 +2253,146 @@ async def delete_order(order_id: str, request: Request) -> dict:
     return {"deleted": True}
 
 
+
+# ------------------------------- Админка ------------------------------------ #
+#
+# Счётчики каталога, пользователей и заказов мозг считает сам из nnir_core;
+# объём диска и очередь работ спрашивает у data (/internal/stats) — это его
+# файлы и его воркеры.
+
+async def _require_admin(request: Request) -> dict:
+    user = await _session_user(request)
+    if not user.get("is_admin"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Нужны права администратора.")
+    return user
+
+
+@app.get("/api/admin/stats")
+async def admin_stats(request: Request) -> dict:
+    await _require_admin(request)
+    async with (await core_db.pool()).acquire() as con:
+        row = await con.fetchrow(
+            """
+            SELECT
+              (SELECT COUNT(*) FROM users) AS users,
+              (SELECT COUNT(*) FROM users WHERE is_admin) AS admins,
+              (SELECT COUNT(*) FROM users WHERE banned) AS banned,
+              (SELECT COUNT(*) FROM titles) AS titles,
+              (SELECT COUNT(*) FROM orders) AS orders,
+              (SELECT COUNT(*) FROM orders WHERE status IN ('queued','downloading')) AS active,
+              (SELECT COUNT(*) FROM orders WHERE status = 'pending_approval') AS pending,
+              (SELECT COUNT(*) FROM orders WHERE status = 'ready') AS ready,
+              (SELECT COUNT(*) FROM orders WHERE status = 'error') AS errors,
+              (SELECT COUNT(*) FROM orders WHERE status = 'rejected') AS rejected,
+              (SELECT COALESCE(SUM(file_size),0) FROM orders WHERE status='ready') AS main_bytes,
+              (SELECT COALESCE(SUM((f->>'size')::bigint),0) FROM orders, jsonb_array_elements(orders.files) f
+                 WHERE orders.status='ready') AS files_bytes
+            """
+        )
+    stats = {
+        "users": row["users"],
+        "admins": row["admins"],
+        "banned": row["banned"],
+        "titles": row["titles"],
+        "orders": row["orders"],
+        "active": row["active"],
+        "pending": row["pending"],
+        "ready": row["ready"],
+        "errors": row["errors"],
+        "rejected": row["rejected"],
+        "mainBytes": int(row["main_bytes"] or 0),
+        "filesBytes": int(row["files_bytes"] or 0),
+        "bytes": 0,
+        "jobsQueued": 0,
+        "jobsRunning": 0,
+        "jobsErrors": 0,
+    }
+    # Диск и очередь — забота data; если она недоступна, отдаём счётчики без них.
+    try:
+        extra = DATA.stats()
+        stats["bytes"] = int(extra.get("bytes") or 0)
+        stats["jobsQueued"] = int(extra.get("jobsQueued") or 0)
+        stats["jobsRunning"] = int(extra.get("jobsRunning") or 0)
+        stats["jobsErrors"] = int(extra.get("jobsErrors") or 0)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("админка: data не отдала статистику (%s)", exc)
+    return stats
+
+
+@app.get("/api/admin/users")
+async def admin_users(
+    request: Request, q: str = "", admins: str = "", ordered: str = ""
+) -> dict:
+    await _require_admin(request)
+    q = q.strip()
+    async with (await core_db.pool()).acquire() as con:
+        rows = await con.fetch(
+            """
+            SELECT u.id, u.name, u.email, u.is_admin, u.banned, u.created_at,
+                   (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders,
+                   (SELECT MAX(a.created_at) FROM activity a WHERE a.user_id = u.id) AS last_seen
+            FROM users u
+            WHERE ($1 = '' OR u.name ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%')
+              AND (NOT $2 OR u.is_admin)
+              AND (NOT $3 OR EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id))
+            ORDER BY u.created_at DESC
+            LIMIT 500
+            """,
+            q,
+            admins == "1",
+            ordered == "1",
+        )
+    users = []
+    for r in rows:
+        item = {
+            "id": r["id"],
+            "name": r["name"],
+            "email": r["email"],
+            "isAdmin": bool(r["is_admin"]),
+            "banned": bool(r["banned"]),
+            "createdAt": _iso(r["created_at"]),
+            "orders": r["orders"],
+        }
+        if r["last_seen"] is not None:
+            item["lastSeen"] = _iso(r["last_seen"])
+        users.append(item)
+    return {"users": users, "total": len(users)}
+
+
+@app.patch("/api/admin/users/{user_id}")
+async def admin_user_patch(user_id: str, request: Request) -> dict:
+    me = await _require_admin(request)
+    body = await _json_body(request, "isAdmin, banned")
+    is_admin = body.get("isAdmin")
+    banned = body.get("banned")
+    if is_admin is None and banned is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Нечего менять: isAdmin или banned")
+    if user_id == me["id"]:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Свой аккаунт менять нельзя: снимите права с другого админа."
+        )
+    sets, args = [], []
+    if is_admin is not None:
+        args.append(bool(is_admin))
+        sets.append(f"is_admin = ${len(args)}")
+    if banned is not None:
+        args.append(bool(banned))
+        sets.append(f"banned = ${len(args)}")
+    args.append(user_id)
+    async with (await core_db.pool()).acquire() as con:
+        row = await con.fetchrow(
+            f"UPDATE users SET {', '.join(sets)} WHERE id = ${len(args)}"
+            " RETURNING id, name, email, avatar_color, is_admin, banned",
+            *args,
+        )
+        if row is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Пользователь не найден")
+        # Бан — ещё и выкидываем все сессии, чтобы человек не дожил до их конца.
+        if banned:
+            await con.execute("DELETE FROM sessions WHERE user_id = $1", user_id)
+    return {"user": _user_dto(row)}
+
+
 if __name__ == "__main__":
     import uvicorn
 

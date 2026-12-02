@@ -239,3 +239,8 @@ def run_update(run_id: int, *, queries: int, found: int, added: int, skipped: in
 
 def runs(limit: int = 10) -> list[dict]:
     return _request("GET", f"/internal/discover/runs?limit={int(limit)}") or []
+
+
+def stats() -> dict:
+    """Сводка data: объём папок заказов и состояние очереди работ."""
+    return _request("GET", "/internal/stats") or {}

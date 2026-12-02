@@ -118,6 +118,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /internal/discover/runs", s.requireInternal(s.iRuns))
 	mux.HandleFunc("GET /internal/peek", s.requireInternal(s.iPeekGet))
 	mux.HandleFunc("PUT /internal/peek", s.requireInternal(s.iPeekPut))
+	mux.HandleFunc("GET /internal/stats", s.requireInternal(s.iStats))
 	mux.HandleFunc("GET /internal/health", s.requireInternal(s.iHealth))
 	mux.HandleFunc("POST /internal/torrent/peek", s.requireInternal(s.iTorrentPeek))
 	mux.HandleFunc("POST /internal/activity", s.requireInternal(s.iActivity))
