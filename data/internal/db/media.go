@@ -44,9 +44,9 @@ func OpenMedia(ctx context.Context, url string, maxConns int32) (*MediaStore, er
 }
 
 // CreateTask кладёт задачу в nnir_media (вызывается после успешной записи в orders).
-func (m *MediaStore) CreateTask(ctx context.Context, o *OrderInput) {
+func (m *MediaStore) CreateTask(ctx context.Context, o *OrderInput) error {
 	if m == nil {
-		return
+		return nil
 	}
 	status := o.Status
 	if status == "" {
@@ -90,6 +90,7 @@ func (m *MediaStore) CreateTask(ctx context.Context, o *OrderInput) {
 	if err != nil {
 		log.Printf("media-зеркало: задача %s не записана: %v", o.ID, err)
 	}
+	return err
 }
 
 // PatchTask переносит изменения заказа в download_tasks (только переданные поля).

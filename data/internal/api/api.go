@@ -34,16 +34,26 @@ type JobStore interface {
 	EnqueueJob(ctx context.Context, kind, orderID, file string, episode int) error
 }
 
-// TaskReader — чтение заказа для стриминга. Реализуется и общей базой
-// (Store), и собственной базой data (db.Tasks → nnir_media).
+// TaskReader — чтение заказа для стриминга и админских операций с файлами.
+// Реализуется и общей базой (Store), и собственной базой data (db.Tasks).
 type TaskReader interface {
 	OrderByID(ctx context.Context, id string) (*db.Order, error)
+	CreateTask(ctx context.Context, o *db.OrderInput) error
+	DeleteTask(ctx context.Context, id string) error
 }
 
 // AssetStore — учёт артефактов на диске (постеры, кадры, веб-копии).
 type AssetStore interface {
 	PutArtifact(ctx context.Context, a *db.Artifact) error
 	ArtifactBySHA(ctx context.Context, sha string) (*db.Artifact, error)
+}
+
+// usageCache — кеш объёма папок заказов: обход диска дешёвый, но не на каждый
+// запрос панели, поэтому результат живёт минуту.
+type usageCache struct {
+	mu   sync.Mutex
+	size int64
+	at   time.Time
 }
 
 type Server struct {
@@ -118,23 +128,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /media/{path...}", s.serveMedia)
 
 	// --- Внутренний API для «мозга» ---
-	mux.HandleFunc("POST /internal/titles", s.requireInternal(s.iUpsertTitles))
-	mux.HandleFunc("GET /internal/titles", s.requireInternal(s.iListTitles))
-	mux.HandleFunc("GET /internal/titles/{id}", s.requireInternal(s.iTitle))
-	mux.HandleFunc("POST /internal/external-titles", s.requireInternal(s.iPutExternal))
-	mux.HandleFunc("GET /internal/external-titles", s.requireInternal(s.iListExternal))
-	mux.HandleFunc("GET /internal/external-titles/{id}", s.requireInternal(s.iExternal))
 	mux.HandleFunc("POST /internal/orders", s.requireInternal(s.iCreateOrder))
 	mux.HandleFunc("PATCH /internal/orders/{id}", s.requireInternal(s.iPatchOrder))
 	mux.HandleFunc("GET /internal/orders", s.requireInternal(s.iListOrders))
 	mux.HandleFunc("GET /internal/orders/{id}", s.requireInternal(s.iOrder))
 	mux.HandleFunc("POST /internal/jobs", s.requireInternal(s.iEnqueueJob))
 	mux.HandleFunc("POST /internal/assets/fetch", s.requireInternal(s.iFetchAsset))
-	mux.HandleFunc("POST /internal/discover/seen", s.requireInternal(s.iSeen))
-	mux.HandleFunc("GET /internal/discover/seen", s.requireInternal(s.iSeenList))
-	mux.HandleFunc("POST /internal/discover/runs", s.requireInternal(s.iRunStart))
-	mux.HandleFunc("PATCH /internal/discover/runs/{id}", s.requireInternal(s.iRunUpdate))
-	mux.HandleFunc("GET /internal/discover/runs", s.requireInternal(s.iRuns))
 	mux.HandleFunc("GET /internal/peek", s.requireInternal(s.iPeekGet))
 	mux.HandleFunc("PUT /internal/peek", s.requireInternal(s.iPeekPut))
 	mux.HandleFunc("GET /internal/stats", s.requireInternal(s.iStats))

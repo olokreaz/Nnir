@@ -785,7 +785,7 @@ func (s *Store) CreateOrder(ctx context.Context, o *OrderInput) error {
 		o.FilePath, o.FileSize, o.Preview, o.Error, rawOrNil(o.Alternatives), o.TorrentSize, jsonArgOrNil(files))
 	if err == nil {
 		// Зеркало в nnir_media: пока копия, источник правды — orders.
-		s.Mirror.CreateTask(ctx, o)
+		_ = s.Mirror.CreateTask(ctx, o)
 		s.Mirror.SyncFiles(ctx, o.ID, files)
 	}
 	return err
@@ -1186,3 +1186,8 @@ func (s *Store) JobCounts(ctx context.Context) (int, int, int, error) {
 		  (SELECT COUNT(*) FROM media_jobs WHERE status='error')`).Scan(&queued, &running, &failed)
 	return queued, running, failed, err
 }
+
+// CreateTask и DeleteTask — реализация интерфейса api.TaskReader для общей базы.
+func (s *Store) CreateTask(ctx context.Context, o *OrderInput) error { return s.CreateOrder(ctx, o) }
+
+func (s *Store) DeleteTask(ctx context.Context, id string) error { return s.DeleteOrder(ctx, id) }

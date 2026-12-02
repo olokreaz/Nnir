@@ -185,3 +185,29 @@ func (j *Jobs) JobCounts(ctx context.Context) (int, int, int, error) {
 func (t *Tasks) OrderByID(ctx context.Context, id string) (*Order, error) {
 	return t.Media.TaskByID(ctx, id)
 }
+
+// CreateTask — новая задача прямо в nnir_media (админский upload и ручные заказы).
+func (t *Tasks) CreateTask(ctx context.Context, o *OrderInput) error {
+	if err := t.Media.CreateTask(ctx, o); err != nil {
+		return err
+	}
+	var files []byte
+	if len(o.Files) > 0 {
+		files = o.Files
+	} else if o.FilesRaw != nil && *o.FilesRaw != "" {
+		files = []byte(*o.FilesRaw)
+	}
+	t.Media.SyncFiles(ctx, o.ID, files)
+	return nil
+}
+
+// DeleteTask убирает задачу из nnir_media (источник правды) и из core, если он есть.
+func (t *Tasks) DeleteTask(ctx context.Context, id string) error {
+	t.Media.DeleteTask(ctx, id)
+	if t.Core != nil {
+		if _, err := t.Core.Exec(ctx, `DELETE FROM orders WHERE id = $1`, id); err != nil {
+			log.Printf("задачи: строка %s в nnir_core не удалена: %v", id, err)
+		}
+	}
+	return nil
+}

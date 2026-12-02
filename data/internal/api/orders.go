@@ -119,11 +119,11 @@ func (s *Server) adminDeleteOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if _, err := s.store.OrderByID(r.Context(), id); errors.Is(err, db.ErrNotFound) {
+	if _, err := s.tasks.OrderByID(r.Context(), id); errors.Is(err, db.ErrNotFound) {
 		fail(w, http.StatusNotFound, "Заказ не найден.")
 		return
 	}
-	if err := s.store.DeleteOrder(r.Context(), id); err != nil {
+	if err := s.tasks.DeleteTask(r.Context(), id); err != nil {
 		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
 		return
 	}
@@ -136,7 +136,7 @@ func (s *Server) adminWebcopy(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
-	o, err := s.store.OrderByID(r.Context(), r.PathValue("id"))
+	o, err := s.tasks.OrderByID(r.Context(), r.PathValue("id"))
 	if errors.Is(err, db.ErrNotFound) {
 		fail(w, http.StatusNotFound, "Заказ не найден.")
 		return
@@ -146,9 +146,9 @@ func (s *Server) adminWebcopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, f := range s.orderFiles(o) {
-		_ = s.store.EnqueueJob(r.Context(), "webcopy", o.ID, f.Rel, f.Episode)
+		_ = s.jobs.EnqueueJob(r.Context(), "webcopy", o.ID, f.Rel, f.Episode)
 		if s.cfg.HLSEnabled {
-			_ = s.store.EnqueueJob(r.Context(), "hls", o.ID, f.Rel, f.Episode)
+			_ = s.jobs.EnqueueJob(r.Context(), "hls", o.ID, f.Rel, f.Episode)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -176,14 +176,11 @@ func (s *Server) adminUpload(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnprocessableEntity, "Нужен параметр ?title_id=")
 		return
 	}
-	title, err := s.store.TitleByID(r.Context(), titleID)
-	if errors.Is(err, db.ErrNotFound) {
-		fail(w, http.StatusNotFound, "Тайтл не найден")
-		return
-	}
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "Ошибка базы данных")
-		return
+	// Каталог — домен мозга: data не знает названий. Админка передаёт его
+	// подсказкой (?title=), а для логов достаточно title_id.
+	titleText := strings.TrimSpace(r.URL.Query().Get("title"))
+	if titleText == "" {
+		titleText = titleID
 	}
 
 	const maxUpload = 50 << 20
@@ -269,8 +266,8 @@ func (s *Server) adminUpload(w http.ResponseWriter, r *http.Request) {
 	if len(files) > 0 && files[0].Episode > 0 {
 		episode = files[0].Episode
 	}
-	if err := s.store.CreateOrder(r.Context(), &db.OrderInput{
-		ID: oid, UserID: u.ID, TitleID: title.ID, Title: title.Title, Episode: episode,
+	if err := s.tasks.CreateTask(r.Context(), &db.OrderInput{
+		ID: oid, UserID: u.ID, TitleID: titleID, Title: titleText, Episode: episode,
 		Source: "upload", Status: "ready", Progress: floatPtr(1),
 		FilePath: strPtrV(first), FileSize: ptrInt64(size), Preview: strPtrV(relPreview),
 		FilesRaw: strPtrV(mustJSON(files)),
@@ -279,7 +276,7 @@ func (s *Server) adminUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.scheduleMediaJobs(r.Context(), oid, files)
-	o, _ := s.store.OrderByID(r.Context(), oid)
+	o, _ := s.tasks.OrderByID(r.Context(), oid)
 	if o == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"order": nil})
 		return

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"strconv"
 	"context"
 	"errors"
 	"path/filepath"
@@ -63,11 +64,11 @@ func (s *Server) runJob(ctx context.Context, job *db.Job) {
 			_ = s.markMediaInfo(ctx, job, map[string]any{"webcopy": "done"})
 		}
 	case "hls":
-		outDir := filepath.Join(filepath.Dir(job.File), "hls", itoa(job.Episode))
+		outDir := filepath.Join(filepath.Dir(job.File), "hls", strconv.Itoa(job.Episode))
 		_, err = media.EnsureHLS(ctx, s.paths, job.File, outDir)
 		if err == nil {
 			_ = s.markMediaInfo(ctx, job, map[string]any{
-				"hls": "/api/stream/" + job.OrderID + "/hls/" + itoa(job.Episode) + "/index.m3u8",
+				"hls": "/api/stream/" + job.OrderID + "/hls/" + strconv.Itoa(job.Episode) + "/index.m3u8",
 			})
 		}
 	default:
@@ -99,7 +100,7 @@ func (s *Server) markMediaInfo(ctx context.Context, job *db.Job, patch map[strin
 	if entry == nil {
 		entry = map[string]any{}
 	}
-	ep := itoa(job.Episode)
+	ep := strconv.Itoa(job.Episode)
 	cur, _ := entry[ep].(map[string]any)
 	if cur == nil {
 		cur = map[string]any{}
