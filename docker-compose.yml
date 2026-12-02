@@ -37,6 +37,8 @@ services:
       NNIR_MEDIA_DB_URL: postgres://${NNIR_PG_USER:-nnir}:${NNIR_PG_PASSWORD:-nnir}@postgres:5432/${NNIR_PG_MEDIA_DB:-nnir_media}?sslmode=disable
       # Общий секрет с backend: внутренние /internal/* закрыты им.
       NNIR_DATA_TOKEN: ${NNIR_DATA_TOKEN:-nnir-dev-token}
+      # data спрашивает сессии у мозга, а не в своей копии таблицы sessions.
+      NNIR_BRAIN_URL: http://api:8000
       NNIR_ADMIN_EMAIL: ${NNIR_ADMIN_EMAIL:-}
       # HLS для файлов, которые браузер не берёт напрямую (HEVC, AC-3/DTS).
       NNIR_HLS: ${NNIR_HLS:-1}

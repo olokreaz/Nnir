@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -244,9 +245,63 @@ func (s *Server) streamToken(r *http.Request) string {
 	return strings.TrimSpace(r.URL.Query().Get("token"))
 }
 
+// brainUser спрашивает сессию у «мозга»: он владелец таблицы sessions, а data
+// при этом не нужно собственное соединение с nnir_core ради стриминга.
+func (s *Server) brainUser(ctx context.Context, token string) (*db.User, error) {
+	if s.cfg.BrainURL == "" {
+		return nil, errUnauthorized
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.BrainURL+"/internal/session", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Data-Token", s.cfg.InternalToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, errUnauthorized
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("мозг: сессия HTTP %d", resp.StatusCode)
+	}
+	var dto struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		Email       string `json:"email"`
+		AvatarColor string `json:"avatarColor"`
+		IsAdmin     bool   `json:"isAdmin"`
+		Banned      bool   `json:"banned"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&dto); err != nil {
+		return nil, err
+	}
+	if dto.ID == "" {
+		return nil, errUnauthorized
+	}
+	return &db.User{ID: dto.ID, Name: dto.Name, Email: dto.Email,
+		AvatarColor: dto.AvatarColor, IsAdmin: dto.IsAdmin, Banned: dto.Banned}, nil
+}
+
 func (s *Server) userByToken(ctx context.Context, token string) (*db.User, error) {
 	if token == "" {
 		return nil, errUnauthorized
+	}
+	// Сначала спрашиваем мозг (он владелец сессий); если он недоступен —
+	// падаем обратно на свою таблицу, чтобы стриминг не умер вместе с api.
+	if s.cfg.BrainURL != "" {
+		if u, err := s.brainUser(ctx, token); err == nil {
+			return u, nil
+		} else if errors.Is(err, errUnauthorized) {
+			return nil, errUnauthorized
+		} else {
+			s.log.Warn("сессия через мозг недоступна, смотрю свою таблицу", "err", err)
+		}
 	}
 	u, err := s.store.UserBySession(ctx, token)
 	if err != nil {

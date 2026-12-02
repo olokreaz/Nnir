@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import hmac
 import json
 import logging
 import os
@@ -2400,6 +2401,45 @@ async def admin_user_patch(user_id: str, request: Request) -> dict:
         if banned:
             await con.execute("DELETE FROM sessions WHERE user_id = $1", user_id)
     return {"user": _user_dto(row)}
+
+
+
+# ----------------------- Внутренний API для data ---------------------------- #
+#
+# Сессии принадлежат мозгу; data спрашивает их отсюда, чтобы не держать
+# собственное соединение с nnir_core ради проверки прав на стриминг.
+
+def _data_ok(request: Request) -> bool:
+    """Проверка общего секрета для /internal/* (data → мозг)."""
+    expected = os.environ.get("NNIR_DATA_TOKEN", "")
+    if not expected:
+        return False
+    got = request.headers.get("x-data-token", "")
+    return hmac.compare_digest(got, expected)
+
+
+@app.get("/internal/session")
+async def internal_session(request: Request) -> dict:
+    if not _data_ok(request):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Нужен X-Data-Token")
+    token = ""
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        token = auth[7:].strip()
+    token = token or (request.query_params.get("token") or "").strip()
+    if not token:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Нет токена")
+    user = await core_db.user_by_token(token)
+    if user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Сессия не найдена")
+    return {
+        "id": user["id"],
+        "name": user["name"],
+        "email": user["email"],
+        "avatarColor": user["avatar_color"],
+        "isAdmin": bool(user["is_admin"]),
+        "banned": bool(user["banned"]),
+    }
 
 
 if __name__ == "__main__":

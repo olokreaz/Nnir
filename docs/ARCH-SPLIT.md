@@ -98,7 +98,12 @@ GET  /internal/capabilities          свободное место, лимит �
 - очередь работ (`media_jobs`) — сделано: превью/вебкопия/HLS ставятся и берутся
   в `nnir_media`, `nnir_core.media_jobs` остаётся историческим; `/internal/stats`
   считает очередь оттуда же;
-- осталось: подписанные HMAC-токены для стриминга, после чего вырезать CRUD из data.
+- сессии для стриминга — сделано: data спрашивает их у мозга
+  (`GET /internal/session`, общий `X-Data-Token`) и падает обратно на свою
+  таблицу, только если мозг недоступен;
+- осталось: стриминг читает `download_tasks`/`media_files` вместо `orders`, после
+  чего из data вырезается весь CRUD (titles, users, orders, favorites, comments,
+  watch_progress, activity).
 
 Важно: nginx читает смонтированный `nginx.conf` при старте, поэтому после правки
 конфига нужен `docker exec nnir-nginx nginx -s reload`. `docker compose up -d`
