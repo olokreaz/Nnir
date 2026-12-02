@@ -86,29 +86,10 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	// --- Авторизация и сессия ---
-	mux.HandleFunc("POST /api/auth/register", s.register)
-	mux.HandleFunc("POST /api/auth/verify", s.verify)
-	mux.HandleFunc("POST /api/auth/login", s.login)
-	mux.HandleFunc("POST /api/auth/logout", s.logout)
-	mux.HandleFunc("GET /api/auth/me", s.me)
 
 	// --- Пользовательские данные ---
-	mux.HandleFunc("GET /api/favorites", s.favorites)
-	mux.HandleFunc("POST /api/titles/{id}/like", s.like)
-	mux.HandleFunc("GET /api/comments", s.comments)
-	mux.HandleFunc("POST /api/comments", s.addComment)
-	mux.HandleFunc("GET /api/watch", s.watchList)
-	mux.HandleFunc("POST /api/watch", s.watchSave)
-	mux.HandleFunc("GET /api/activity", s.activityList)
-	mux.HandleFunc("POST /api/activity", s.activityLog)
 
 	// --- Заказы: чтение и удаление (создание — «мозг», там поиск раздачи) ---
-	mux.HandleFunc("GET /api/orders", s.myOrders)
-	mux.HandleFunc("DELETE /api/orders/{id}", s.deleteOrder)
-	mux.HandleFunc("GET /api/admin/users", s.adminUsers)
-	mux.HandleFunc("PATCH /api/admin/users/{id}", s.adminUserPatch)
-	mux.HandleFunc("GET /api/admin/stats", s.adminStats)
-	mux.HandleFunc("GET /api/admin/orders", s.adminOrders)
 	mux.HandleFunc("DELETE /api/admin/orders/{id}", s.adminDeleteOrder)
 	mux.HandleFunc("POST /api/admin/orders/{id}/webcopy", s.adminWebcopy)
 	mux.HandleFunc("POST /api/admin/upload", s.adminUpload)

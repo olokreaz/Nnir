@@ -105,6 +105,9 @@ GET  /internal/capabilities          свободное место, лимит �
   `media_files` (`db.Tasks.OrderByID`), общая `orders` больше не читается;
 - каталог — сделано: мозг читает `titles` из `nnir_core` сам (снимок в памяти,
   обновление раз в 20 с), `/internal/titles` у data больше не используется;
+- маршруты data сузились: сняты 19 пользовательских (`/api/auth/*`, favorites,
+  comments, watch, activity, `/api/orders*`, админ-сводка) — они отвечают 404 на
+  самом data и обслуживаются мозгом через nginx;
 - осталось: `webcopy`/`upload`/`DELETE` админки перевести на задачи, после чего
   вырезать из data CRUD (titles, users, orders, favorites, comments,
   watch_progress, activity) и убрать `NNIR_DATABASE_URL` из его окружения.
