@@ -2163,6 +2163,96 @@ async def auth_me(request: Request) -> dict:
     return _user_dto(await _session_user(request))
 
 
+
+# ------------------------------- Заказы ------------------------------------- #
+#
+# Чтение и отмена заказов переехали в мозг (шаг 5): строки лежат в nnir_core,
+# создание по-прежнему идёт через data (POST /api/orders → /internal/orders),
+# потому что именно data ставит задачу в свою очередь и качает.
+
+ORDER_COLUMNS = """
+    SELECT o.id, o.user_id, COALESCE(u.name,'') AS user_name, COALESCE(u.email,'') AS user_email,
+           o.title_id, o.title, o.episode, o.source, o.magnet, o.status, o.progress,
+           o.file_path, o.file_size, o.preview, o.error, o.created_at, o.updated_at,
+           o.alternatives, o.torrent_size, o.files, o.media_info
+    FROM orders o LEFT JOIN users u ON u.id = o.user_id
+"""
+
+
+def _jsonish(value, fallback):
+    """jsonb из asyncpg приходит строкой; пустое значение — заглушка."""
+    if value in (None, "", b""):
+        return fallback
+    if isinstance(value, (list, dict)):
+        return value
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _order_dto(r) -> dict:
+    dto = {
+        "id": r["id"],
+        "userId": r["user_id"],
+        "userName": r["user_name"],
+        "userEmail": r["user_email"],
+        "titleId": r["title_id"],
+        "title": r["title"],
+        "episode": r["episode"],
+        "source": r["source"] or "",
+        "magnet": r["magnet"] or "",
+        "status": r["status"],
+        "progress": float(r["progress"] or 0),
+        # Только имя файла: абсолютный путь выдаёт структуру диска.
+        "filePath": os.path.basename(r["file_path"] or ""),
+        "fileSize": int(r["file_size"] or 0),
+        "preview": r["preview"] or "",
+        "error": r["error"] or "",
+        "createdAt": _iso(r["created_at"]),
+        "updatedAt": _iso(r["updated_at"]),
+        "alternatives": _jsonish(r["alternatives"], []),
+        "torrentSize": int(r["torrent_size"] or 0),
+        "files": _jsonish(r["files"], []),
+    }
+    if r["media_info"] not in (None, "", b""):
+        dto["mediaInfo"] = _jsonish(r["media_info"], {})
+    return dto
+
+
+@app.get("/api/orders")
+async def my_orders(request: Request) -> list[dict]:
+    user = await _session_user(request)
+    async with (await core_db.pool()).acquire() as con:
+        rows = await con.fetch(
+            ORDER_COLUMNS + " WHERE o.user_id = $1 ORDER BY o.created_at DESC", user["id"]
+        )
+    return [_order_dto(r) for r in rows]
+
+
+@app.delete("/api/orders/{order_id}")
+async def delete_order(order_id: str, request: Request) -> dict:
+    user = await _session_user(request)
+    async with (await core_db.pool()).acquire() as con:
+        row = await con.fetchrow(ORDER_COLUMNS + " WHERE o.id = $1", order_id)
+    if row is None or row["user_id"] != user["id"]:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден.")
+    # Отменить можно только тот, что ещё не пошёл в работу: дальше файлы уже на диске.
+    if row["status"] not in ("pending_approval", "rejected", "error"):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Заказ уже одобрен админом — удалить может только админ."
+        )
+    async with (await core_db.pool()).acquire() as con:
+        await con.execute("DELETE FROM orders WHERE id = $1", order_id)
+    # Задачу в базе тяжёлых данных не удаляем, а помечаем отменённой: файлы и
+    # историю чистит админ, воркер такие задачи пропускает.
+    try:
+        DATA.patch_order(order_id, {"status": "cancelled"})
+    except Exception as exc:  # noqa: BLE001 — data может быть недоступна
+        log.warning("отмена заказа %s: data не ответила (%s)", order_id, exc)
+    return {"deleted": True}
+
+
 if __name__ == "__main__":
     import uvicorn
 
