@@ -206,6 +206,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, "Неверный пароль.")
 		return
 	}
+	if u.Banned {
+		fail(w, http.StatusForbidden, "Аккаунт заблокирован администратором.")
+		return
+	}
 	token, err := passwd.RandomToken("tok-", 24)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "Не удалось создать сессию")

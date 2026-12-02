@@ -1,0 +1,83 @@
+<main class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
+  <div class="flex items-center gap-3 mb-1">
+    <a routerLink="/admin" class="text-xs text-mute hover:text-white transition">← Дашборд</a>
+    <h1 class="text-2xl sm:text-3xl font-bold">Пользователи</h1>
+  </div>
+  <p class="text-sm text-mute mb-6">Поиск по имени и email, выдача прав админа, блокировка входа.</p>
+
+  <div class="flex flex-wrap items-center gap-3 mb-4">
+    <input (input)="onSearch($event)" type="search" placeholder="Имя или email…"
+           class="flex-1 min-w-[14rem] px-4 py-2 rounded-xl bg-surface border border-border text-sm text-white placeholder:text-mute focus:border-neon-violet/60 outline-none" />
+    <label class="flex items-center gap-2 text-xs text-mute cursor-pointer">
+      <input type="checkbox" (change)="toggleAdmins($event)" class="accent-neon-violet" /> только админы
+    </label>
+    <label class="flex items-center gap-2 text-xs text-mute cursor-pointer">
+      <input type="checkbox" (change)="toggleOrdered($event)" class="accent-neon-violet" /> только с заказами
+    </label>
+  </div>
+
+  @if (error()) {
+    <div class="rounded-2xl bg-rose-500/10 border border-rose-500/40 text-rose-400 p-4 text-sm mb-4">{{ error() }}</div>
+  }
+
+  @if (loading()) {
+    <div class="text-sm text-mute">Загрузка…</div>
+  } @else if (users().length === 0) {
+    <div class="rounded-2xl bg-surface border border-border p-8 text-center text-mute">Никого не нашли.</div>
+  } @else {
+    <div class="rounded-2xl bg-surface border border-border overflow-hidden">
+      <div class="hidden md:grid grid-cols-[minmax(0,2fr)_minmax(0,1.4fr)_auto_auto_auto] gap-4 px-4 py-2.5 text-[11px] uppercase tracking-wide text-mute border-b border-border">
+        <span>Пользователь</span><span>Активность</span><span>Заказы</span><span>Статус</span><span class="text-right">Действия</span>
+      </div>
+      @for (u of users(); track u.id) {
+        <div class="grid md:grid-cols-[minmax(0,2fr)_minmax(0,1.4fr)_auto_auto_auto] grid-cols-1 gap-2 md:gap-4 items-center px-4 py-3 border-b border-border/60 last:border-0">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <span class="w-7 h-7 shrink-0 rounded-lg bg-surface2 border border-border flex items-center justify-center text-[11px] font-bold">{{ u.name.slice(0, 1).toUpperCase() }}</span>
+              <span class="text-sm font-semibold truncate">{{ u.name }}</span>
+            </div>
+            <div class="text-[11px] text-mute truncate mt-0.5">{{ u.email }}</div>
+            <div class="text-[10px] text-mute/70 font-mono truncate">{{ u.id }}</div>
+          </div>
+
+          <div class="text-[11px] text-mute">
+            <div>с {{ fmtDate(u.createdAt) }}</div>
+            <div>{{ fmtAgo(u.lastSeen) }}</div>
+          </div>
+
+          <div class="text-sm text-mute">{{ u.orders }}</div>
+
+          <div class="flex flex-wrap gap-1.5">
+            @if (u.isAdmin) {
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-neon-violet/15 text-neon-violet border border-neon-violet/40">админ</span>
+            }
+            @if (u.banned) {
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/40">заблокирован</span>
+            }
+            @if (!u.isAdmin && !u.banned) {
+              <span class="px-2 py-0.5 rounded-full text-[10px] text-mute border border-border">обычный</span>
+            }
+          </div>
+
+          <div class="flex gap-2 md:justify-end">
+            <button (click)="setAdmin(u)" [disabled]="busy() === u.id"
+                    class="px-2.5 py-1 rounded-full bg-surface2 border border-border text-[11px] text-mute hover:text-white transition cursor-pointer disabled:opacity-40">
+              {{ u.isAdmin ? 'Снять админа' : 'Сделать админом' }}
+            </button>
+            @if (u.banned) {
+              <button (click)="setBanned(u)" [disabled]="busy() === u.id"
+                      class="px-2.5 py-1 rounded-full border text-[11px] transition cursor-pointer disabled:opacity-40 bg-emerald-500/15 text-emerald-400 border-emerald-500/40">
+                Разблокировать
+              </button>
+            } @else {
+              <button (click)="setBanned(u)" [disabled]="busy() === u.id"
+                      class="px-2.5 py-1 rounded-full border text-[11px] transition cursor-pointer disabled:opacity-40 bg-rose-500/10 text-rose-400 border-rose-500/40 hover:bg-rose-500/20">
+                Забанить
+              </button>
+            }
+          </div>
+        </div>
+      }
+    </div>
+  }
+</main>

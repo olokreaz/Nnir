@@ -18,6 +18,14 @@ export const appConfig: ApplicationConfig = {
     provideHttpClient(withFetch(), withInterceptors([ssrCookieInterceptor, authInterceptor])),
     // Кеш HTTP-ответов серверного рендера: после гидратации браузер не повторяет
     // те же GET-запросы, а берёт данные из переданного состояния.
-    provideClientHydration(withHttpTransferCacheOptions({ includePostRequests: false })),
+    // /api/* из кеша исключён: серверный рендер анонимный, и закешированный
+    // 401 от /api/auth/me после гидратации «выкидывал» вошедшего пользователя
+    // на /auth (в том числе при обновлении страницы просмотра).
+    provideClientHydration(
+      withHttpTransferCacheOptions({
+        includePostRequests: false,
+        filter: (req) => !req.url.includes('/api/'),
+      }),
+    ),
   ],
 };

@@ -28,6 +28,7 @@ type User struct {
 	PasswordHash string    `db:"password_hash" json:"-"`
 	AvatarColor  string    `db:"avatar_color" json:"avatarColor"`
 	IsAdmin      bool      `db:"is_admin" json:"isAdmin"`
+	Banned       bool      `db:"banned" json:"banned"`
 	CreatedAt    time.Time `db:"created_at" json:"-"`
 }
 
@@ -47,19 +48,19 @@ func (s *Store) CreateUser(ctx context.Context, u *User) error {
 
 func (s *Store) UserByEmail(ctx context.Context, email string) (*User, error) {
 	return s.scanUser(s.Pool.QueryRow(ctx, `
-		SELECT id, name, email, password_hash, avatar_color, is_admin, created_at
+		SELECT id, name, email, password_hash, avatar_color, is_admin, banned, created_at
 		FROM users WHERE email = $1`, email))
 }
 
 func (s *Store) UserByID(ctx context.Context, id string) (*User, error) {
 	return s.scanUser(s.Pool.QueryRow(ctx, `
-		SELECT id, name, email, password_hash, avatar_color, is_admin, created_at
+		SELECT id, name, email, password_hash, avatar_color, is_admin, banned, created_at
 		FROM users WHERE id = $1`, id))
 }
 
 func (s *Store) scanUser(row pgx.Row) (*User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &u.AvatarColor, &u.IsAdmin, &u.CreatedAt)
+	err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &u.AvatarColor, &u.IsAdmin, &u.Banned, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -77,7 +78,7 @@ func (s *Store) CreateSession(ctx context.Context, token, userID string) error {
 // UserBySession ищет пользователя по непрозрачному токену сессии.
 func (s *Store) UserBySession(ctx context.Context, token string) (*User, error) {
 	return s.scanUser(s.Pool.QueryRow(ctx, `
-		SELECT u.id, u.name, u.email, u.password_hash, u.avatar_color, u.is_admin, u.created_at
+		SELECT u.id, u.name, u.email, u.password_hash, u.avatar_color, u.is_admin, u.banned, u.created_at
 		FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = $1`, token))
 }
 
@@ -89,6 +90,119 @@ func (s *Store) DeleteSession(ctx context.Context, token string) error {
 func (s *Store) SetAdmin(ctx context.Context, userID string) error {
 	_, err := s.Pool.Exec(ctx, `UPDATE users SET is_admin = TRUE WHERE id = $1`, userID)
 	return err
+}
+
+// AdminUser — строка списка пользователей в админке: кто, когда завёлся,
+// сколько заказов и когда последний раз что-то делал.
+type AdminUser struct {
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Email     string     `json:"email"`
+	IsAdmin   bool       `json:"isAdmin"`
+	Banned    bool       `json:"banned"`
+	CreatedAt time.Time  `json:"createdAt"`
+	Orders    int        `json:"orders"`
+	LastSeen  *time.Time `json:"lastSeen,omitempty"`
+}
+
+// ListUsers ищет пользователей по имени/email с необязательными фильтрами.
+func (s *Store) ListUsers(ctx context.Context, q string, onlyAdmins, onlyOrdered bool) ([]AdminUser, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT u.id, u.name, u.email, u.is_admin, u.banned, u.created_at,
+		       (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders,
+		       (SELECT MAX(a.created_at) FROM activity a WHERE a.user_id = u.id) AS last_seen
+		FROM users u
+		WHERE ($1 = '' OR u.name ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%')
+		  AND (NOT $2 OR u.is_admin)
+		  AND (NOT $3 OR EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id))
+		ORDER BY u.created_at DESC
+		LIMIT 500`, q, onlyAdmins, onlyOrdered)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AdminUser{}
+	for rows.Next() {
+		var u AdminUser
+		if err := rows.Scan(&u.ID, &u.Name, &u.Email, &u.IsAdmin, &u.Banned, &u.CreatedAt, &u.Orders, &u.LastSeen); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// SetUserFlags меняет флаги пользователя; nil-указатель = «не трогать».
+func (s *Store) SetUserFlags(ctx context.Context, id string, isAdmin, banned *bool) (*User, error) {
+	tag, err := s.Pool.Exec(ctx, `
+		UPDATE users SET is_admin = COALESCE($2, is_admin), banned = COALESCE($3, banned)
+		WHERE id = $1`, id, isAdmin, banned)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, ErrNotFound
+	}
+	return s.UserByID(ctx, id)
+}
+
+// DeleteSessionsForUser разлогинивает пользователя во всех сессиях (бан).
+func (s *Store) DeleteSessionsForUser(ctx context.Context, userID string) error {
+	_, err := s.Pool.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1`, userID)
+	return err
+}
+
+// Stats — счётчики для дашборда админки. Собираются одним запросом:
+// подзапросы дешёвые (индексы по статусам), а панель открывают часто.
+type Stats struct {
+	Users       int   `json:"users"`
+	Admins      int   `json:"admins"`
+	Banned      int   `json:"banned"`
+	Titles      int   `json:"titles"`
+	Orders      int   `json:"orders"`
+	Active      int   `json:"active"`
+	Pending     int   `json:"pending"`
+	Ready       int   `json:"ready"`
+	Errors      int   `json:"errors"`
+	Rejected    int   `json:"rejected"`
+	Bytes       int64 `json:"bytes"`
+	JobsQueued  int   `json:"jobsQueued"`
+	JobsRunning int   `json:"jobsRunning"`
+	JobsError   int   `json:"jobsErrors"`
+}
+
+func (s *Store) Stats(ctx context.Context) (*Stats, error) {
+	var st Stats
+	err := s.Pool.QueryRow(ctx, `
+		SELECT
+		  (SELECT COUNT(*) FROM users),
+		  (SELECT COUNT(*) FROM users WHERE is_admin),
+		  (SELECT COUNT(*) FROM users WHERE banned),
+		  (SELECT COUNT(*) FROM titles),
+		  (SELECT COUNT(*) FROM orders),
+		  (SELECT COUNT(*) FROM orders WHERE status IN ('queued','downloading')),
+		  (SELECT COUNT(*) FROM orders WHERE status = 'pending_approval'),
+		  (SELECT COUNT(*) FROM orders WHERE status = 'ready'),
+		  (SELECT COUNT(*) FROM orders WHERE status = 'error'),
+		  (SELECT COUNT(*) FROM orders WHERE status = 'rejected'),
+		  (SELECT COALESCE(SUM(file_size), 0) FROM orders WHERE status = 'ready'),
+		  (SELECT COUNT(*) FROM media_jobs WHERE status = 'queued'),
+		  (SELECT COUNT(*) FROM media_jobs WHERE status = 'running'),
+		  (SELECT COUNT(*) FROM media_jobs WHERE status = 'error')
+	`).Scan(&st.Users, &st.Admins, &st.Banned, &st.Titles, &st.Orders, &st.Active,
+		&st.Pending, &st.Ready, &st.Errors, &st.Rejected, &st.Bytes,
+		&st.JobsQueued, &st.JobsRunning, &st.JobsError)
+	if err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+// CountTitles — сколько тайтлов в каталоге (для дашборда админки).
+func (s *Store) CountTitles(ctx context.Context) (int, error) {
+	var n int
+	err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM titles`).Scan(&n)
+	return n, err
 }
 
 // --------------------------------- Каталог --------------------------------- //

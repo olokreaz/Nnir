@@ -65,6 +65,15 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if _, err := conn.Exec(ctx, schemaSQL); err != nil {
 		return fmt.Errorf("применение схемы: %w", err)
 	}
+	// Догоняем колонки, появившиеся позже: CREATE TABLE IF NOT EXISTS уже
+	// существующую таблицу не меняет, поэтому новые поля добавляем отдельно.
+	for _, patch := range []string{
+		`ALTER TABLE users ADD COLUMN IF NOT EXISTS banned BOOLEAN NOT NULL DEFAULT FALSE`,
+	} {
+		if _, err := conn.Exec(ctx, patch); err != nil {
+			return fmt.Errorf("патч схемы: %w", err)
+		}
+	}
 	_, err = conn.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES (1) ON CONFLICT DO NOTHING`)
 	return err
 }

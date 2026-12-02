@@ -37,8 +37,23 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/downloads/downloads').then((m) => m.DownloadsComponent),
   },
   {
+    // Страница просмотра: серия живёт в ?episode=N, поэтому перезагрузка
+    // возвращает в тот же эпизод, а уход — на «Недавние», а не обратно в плеер.
+    path: 'watch/:id',
+    loadComponent: () => import('./pages/watch/watch').then((m) => m.WatchComponent),
+  },
+  {
+    // Админка: дашборд, история заказов и пользователи — отдельными страницами.
     path: 'admin',
     loadComponent: () => import('./pages/admin/admin').then((m) => m.AdminComponent),
+  },
+  {
+    path: 'admin/orders',
+    loadComponent: () => import('./pages/admin/orders').then((m) => m.AdminOrdersComponent),
+  },
+  {
+    path: 'admin/users',
+    loadComponent: () => import('./pages/admin/users').then((m) => m.AdminUsersComponent),
   },
   {
     path: 'auth',

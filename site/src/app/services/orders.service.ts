@@ -4,6 +4,7 @@ import { Router } from '@angular/router';
 import { Observable, catchError, map, of, Subject, switchMap } from 'rxjs';
 import { AuthService, apiErrors } from './auth.service';
 import { TokenStore } from './token-store';
+import { isBrowserRuntime } from './browser-globals';
 import { TorrentResult } from '../models/title';
 
 /** Заказ на скачивание («Заказать»): статуc и поток жизни к плееру. */
@@ -75,7 +76,10 @@ export class OrdersService {
     return this.auth.whenReady().pipe(
       switchMap((u) => {
         if (!u) {
-          this.router.navigate(['/auth']);
+          // Редирект только в браузере: на серверном рендере сессии нет, и
+          // router.navigate во время SSR превращалось в 302 — обновление
+          // /watch/{id} выкидывало на /auth даже у вошедшего пользователя.
+          if (isBrowserRuntime) this.router.navigate(['/auth']);
           return of([]);
         }
         return this.http.get<Order[]>('/api/orders').pipe(apiErrors());
@@ -170,6 +174,20 @@ export class OrdersService {
     return this.http
       .delete<{ deleted: boolean }>(`/api/admin/orders/${id}`)
       .pipe(apiErrors(), map(() => true), catchError(() => of(false)));
+  }
+
+  /** Заказ по id: из кэша, иначе из списка — для страницы просмотра. */
+  byId(id: string): Observable<Order | null> {
+    const cached = this.memo.get(id);
+    if (cached) return of(cached);
+    return this.list().pipe(
+      map((list) => {
+        const found = list.find((o) => o.id === id) ?? null;
+        if (found) this.memo.set(found.id, found);
+        return found;
+      }),
+      catchError(() => of(null)),
+    );
   }
 
   previewUrl(id: string): string | null {

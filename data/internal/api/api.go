@@ -77,6 +77,9 @@ func (s *Server) Handler() http.Handler {
 	// --- Заказы: чтение и удаление (создание — «мозг», там поиск раздачи) ---
 	mux.HandleFunc("GET /api/orders", s.myOrders)
 	mux.HandleFunc("DELETE /api/orders/{id}", s.deleteOrder)
+	mux.HandleFunc("GET /api/admin/users", s.adminUsers)
+	mux.HandleFunc("PATCH /api/admin/users/{id}", s.adminUserPatch)
+	mux.HandleFunc("GET /api/admin/stats", s.adminStats)
 	mux.HandleFunc("GET /api/admin/orders", s.adminOrders)
 	mux.HandleFunc("DELETE /api/admin/orders/{id}", s.adminDeleteOrder)
 	mux.HandleFunc("POST /api/admin/orders/{id}/webcopy", s.adminWebcopy)
@@ -245,6 +248,10 @@ func (s *Server) requireUser(w http.ResponseWriter, r *http.Request, stream bool
 		token = s.streamToken(r)
 	}
 	u, err := s.userByToken(r.Context(), token)
+	if err == nil && u.Banned {
+		fail(w, http.StatusForbidden, "Аккаунт заблокирован администратором.")
+		return nil, false
+	}
 	if err != nil {
 		if stream {
 			fail(w, http.StatusUnauthorized, "Требуется авторизация (?token=… или cookie).")
