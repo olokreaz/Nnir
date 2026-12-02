@@ -21,6 +21,8 @@ import os
 import random
 import re
 import secrets
+import threading
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -76,6 +78,33 @@ SHIKI_CACHE_TTL_S = 6 * 3600
 TORRENT_CACHE_TTL_S = 20 * 60
 TORRENT_PEEK_TTL_S = 24 * 3600
 SIMILAR_CACHE_TTL_S = 6 * 3600
+# Каталог лежит в data, а «мозг» дёргает его на КАЖДЫЙ запрос /api/titles,
+# /api/genres и поиска (≈430 КБ JSON). Кешируем на 20 с, а при недоступной
+# data отдаём последнюю удачную копию: рестарт data больше не превращается в
+# 500 на каталоге.
+TITLES_CACHE_TTL_S = 20
+_titles_cache: tuple[float, list[dict]] | None = None
+_titles_lock = threading.Lock()
+
+
+def titles_cached() -> list[dict]:
+    """Каталог из data с коротким кешем и запасной копией на случай падения data."""
+    global _titles_cache
+    now = time.time()
+    with _titles_lock:
+        if _titles_cache and now - _titles_cache[0] < TITLES_CACHE_TTL_S:
+            return _titles_cache[1]
+    try:
+        rows = DATA.titles()
+    except DATA.DataError:
+        with _titles_lock:
+            if _titles_cache:
+                log.warning("data недоступна — отдаю каталог из кеша (%.0f с)", now - _titles_cache[0])
+                return _titles_cache[1]
+        raise
+    with _titles_lock:
+        _titles_cache = (now, rows)
+    return rows
 
 DISCOVER_MAX_NEW = int(os.environ.get("NNIR_DISCOVER_MAX", "60") or 60)
 DISCOVER_MIN_YEAR = int(os.environ.get("NNIR_DISCOVER_MIN_YEAR", "1950") or 1950)
@@ -1011,12 +1040,26 @@ async def _refresh_all_guarded() -> dict:
             _omdb_refresh_task = None
 
 
+LAZY_REFRESH_MIN_INTERVAL_S = 15 * 60
+_last_refresh_at = 0.0
+
+
 def trigger_lazy_refresh() -> None:
-    """Ленивый запуск обогащения из GET /api/titles (ответ не блокируется)."""
+    """Ленивый запуск обогащения из GET /api/titles (ответ не блокируется).
+
+    Не чаще раза в 15 минут: раньше задача запускалась на КАЖДЫЙ запрос
+    каталога, как только предыдущая успевала закончиться, и каждый такой
+    прогон тянул из data весь каталог и дёргал OMDB/TMDB.
+    """
+    global _last_refresh_at
     if not (OMDB_KEY or TMDB.available()):
         return
     if _omdb_refresh_task is not None and not _omdb_refresh_task.done():
         return
+    now = time.time()
+    if now - _last_refresh_at < LAZY_REFRESH_MIN_INTERVAL_S:
+        return
+    _last_refresh_at = now
     loop = _main_loop
     if loop is None or loop.is_closed():
         return
@@ -1041,14 +1084,14 @@ async def _periodic_omdb_refresh() -> None:
 @app.get("/api/titles")
 def list_titles() -> list[dict]:
     trigger_lazy_refresh()
-    return DATA.titles()
+    return titles_cached()
 
 
 @app.get("/api/genres")
 def list_genres() -> list[dict]:
     counts: dict[str, int] = {}
     spellings: dict[str, str] = {}
-    for row in DATA.titles():
+    for row in titles_cached():
         for g in split_genres(row.get("genre") or ""):
             key = g.lower()
             spellings.setdefault(key, g)
@@ -1065,7 +1108,7 @@ def titles_by_genre(
 ) -> dict:
     wanted = urllib.parse.unquote(genre).strip().lower()
     items = [
-        t for t in DATA.titles()
+        t for t in titles_cached()
         if wanted in {g.lower() for g in split_genres(t.get("genre") or "")}
     ]
     if sort == "rating":
@@ -1100,7 +1143,7 @@ def _external_models() -> list[dict]:
 @app.get("/api/search")
 async def search(q: str = "") -> list[dict]:
     """Поиск: каталог + уже найденные внешние тайтлы; промах — в OMDB/Shikimori."""
-    local = search_titles(DATA.titles() + _external_models(), q)
+    local = search_titles(titles_cached() + _external_models(), q)
     q0 = q.strip()
     if q0 and OMDB_KEY and not local:
         searched: list[str] = []
@@ -1170,7 +1213,7 @@ async def similar(title_id: str) -> list[dict]:
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
     local = [
-        t for t in DATA.titles()
+        t for t in titles_cached()
         if t["id"] != title_id
         and t.get("category") == row.get("category")
         and (set(t.get("tags") or []) & set(row.get("tags") or []) or t.get("genre") == row.get("genre"))
