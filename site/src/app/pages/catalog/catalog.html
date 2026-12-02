@@ -1,6 +1,6 @@
 <!-- Главная NNIR: ленты из базы — избранное, рекомендации, всякая всячина, жанры -->
 
-@if (loading() && !favoriteRow()) {
+@if (loading() && !topRow()) {
   <!-- СКЕЛЕТОН -->
   <div class="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-12">
     @for (block of [1, 2, 3]; track block) {
@@ -35,26 +35,44 @@
     </div>
   }
 
-  <!-- 1. Избранное — бегущая лента -->
-  @if (favoriteRow(); as row) {
+  <!-- 1. Верхняя бегущая лента: новинки ночного наполнения (иначе избранное) -->
+  @if (topRow(); as row) {
     <app-marquee-row [heading]="row.heading" [hint]="row.hint" [items]="row.items" [moreLink]="row.moreLink" />
   }
 
-  <!-- Продолжить просмотр (если есть история) -->
-  @if (continueWatching().length > 0) {
-    <app-title-row
+  <!-- 2. Продолжить просмотр — только скачанное и реально начатое -->
+  @if (continueCards().length > 0) {
+    <app-watch-row
       heading="Продолжить просмотр"
-      hint="История просмотра хранится на сервере"
-      [items]="continueWatching()"
+      hint="То, что скачано и вы остановились на середине — сразу в плеер"
+      [items]="continueCards()"
       moreLink="/downloads" />
   }
 
-  <!-- 2. Рекомендуем вам -->
+  <!-- 3. Смотреть прямо сейчас — готовые загрузки без начатого просмотра -->
+  @if (readyCards().length > 0) {
+    <app-watch-row
+      heading="Смотреть прямо сейчас"
+      hint="Скачано и готово — открывается сразу в плеере"
+      [items]="readyCards()"
+      moreLink="/downloads" />
+  }
+
+  <!-- 4. Избранное отдельной лентой -->
+  @if (favoritesRow().length > 0) {
+    <app-title-row
+      heading="Избранное"
+      hint="Ваши ♥ — из них же собираются рекомендации"
+      [items]="favoritesRow()"
+      moreLink="/favorites" />
+  }
+
+  <!-- 5. Рекомендуем вам -->
   @if (recommended().length > 0) {
     <app-title-row heading="Рекомендуем вам" [hint]="recommendedHint()" [items]="recommended()" />
   }
 
-  <!-- 3. Всякая всячина -->
+  <!-- 6. Всякая всячина -->
   @if (misc().length > 0) {
     <app-title-row
       heading="Всякая всячина"
@@ -62,7 +80,7 @@
       [items]="misc()" />
   }
 
-  <!-- 4. Ленты по жанрам из БД -->
+  <!-- 7. Ленты по жанрам из БД -->
   @for (row of genreRows(); track row.genre) {
     <app-title-row
       [heading]="row.label"
