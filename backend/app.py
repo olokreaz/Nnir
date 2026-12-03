@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import hashlib
 import hmac
 import json
 import logging
@@ -1955,6 +1956,154 @@ async def admin_reject(order_id: str, request: Request) -> dict:
     if not order:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден.")
     return {"order": order, "rejected": True}
+
+
+# ------------------- Ручная раздача: magnet или .torrent -------------------- #
+
+
+def _bdecode_at(raw: bytes, pos: int):
+    """Минимальный bencode: значение с позиции и позиция после него."""
+    ch = raw[pos:pos + 1]
+    if ch == b"i":
+        end = raw.index(b"e", pos)
+        return int(raw[pos + 1:end]), end + 1
+    if ch == b"l":
+        pos += 1
+        out: list = []
+        while raw[pos:pos + 1] != b"e":
+            value, pos = _bdecode_at(raw, pos)
+            out.append(value)
+        return out, pos + 1
+    if ch == b"d":
+        pos += 1
+        out: dict = {}
+        while raw[pos:pos + 1] != b"e":
+            key, pos = _bdecode_at(raw, pos)
+            value, pos = _bdecode_at(raw, pos)
+            out[key] = value
+        return out, pos + 1
+    colon = raw.index(b":", pos)
+    size = int(raw[pos:colon])
+    start = colon + 1
+    return raw[start:start + size], start + size
+
+
+def torrent_info(raw: bytes) -> dict:
+    """Имя, размер, трекеры и infohash из .torrent (bencode).
+
+    Infohash считается по ровно тем байтам info-словаря, что лежат в файле —
+    поэтому ищем «4:info» и берём span до конца значения, а не пересобираем
+    словарь (порядок ключей мог быть не тот).
+    """
+    marker = raw.find(b"4:info")
+    if marker < 0:
+        raise ValueError("это не .torrent (нет словаря info)")
+    start = marker + len(b"4:info")
+    info, end = _bdecode_at(raw, start)
+    if not isinstance(info, dict):
+        raise ValueError("битый .torrent: info не словарь")
+    digest = hashlib.sha1(raw[start:end]).hexdigest()
+    name = (info.get(b"name") or b"").decode("utf-8", "ignore").strip()
+    size = info.get(b"length")
+    if not size:
+        size = sum(int(f.get(b"length") or 0) for f in (info.get(b"files") or []))
+    trackers: list[str] = []
+    try:
+        top, _ = _bdecode_at(raw, 0)
+        if isinstance(top, dict):
+            if top.get(b"announce"):
+                trackers.append(top[b"announce"].decode("utf-8", "ignore"))
+            for tier in top.get(b"announce-list") or []:
+                for tr in tier:
+                    trackers.append(tr.decode("utf-8", "ignore"))
+    except Exception:  # noqa: BLE001 — трекеры не критичны, magnet без них тоже работает
+        pass
+    trackers = list(dict.fromkeys(trackers))  # announce и announce-list часто дублируются
+    return {"name": name, "size": int(size or 0), "infohash": digest, "trackers": trackers}
+
+
+def torrent_magnet(info: dict) -> str:
+    """magnet: по infohash + имя + трекеры из файла (aria2 подхватит метаданные)."""
+    dn = urllib.parse.quote(info.get("name") or "release")
+    parts = [f"magnet:?xt=urn:btih:{info['infohash']}", f"dn={dn}"]
+    for tr in dict.fromkeys(info.get("trackers") or []):
+        parts.append("tr=" + urllib.parse.quote(tr, safe=""))
+    return "&".join(parts)
+
+
+class ManualOrderIn(BaseModel):
+    title_id: str = Field(alias="titleId")
+    magnet: str = ""
+    name: str = ""
+
+    class Config:
+        populate_by_name = True
+
+
+async def _queue_manual_order(user: dict, title_id: str, magnet: str,
+                              title: str, size: int) -> dict:
+    """Ручная раздача сразу в очередь на одобрение — мимо поиска трекеров."""
+    title_id = title_id.strip()
+    row = await CAT.title_row(title_id) if title_id else None
+    run_title = (row or {}).get("title") or ""
+    if not run_title:
+        ext = get_external_title(title_id) if title_id else None
+        if ext is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Тайтл не найден")
+        run_title = ext.get("title") or title_id
+    payload = {
+        "id": "d-" + secrets.token_hex(8),
+        "userId": user["id"],
+        "titleId": title_id,
+        "title": (title.strip() or run_title)[:300],
+        "episode": 1,
+        "source": "manual",
+        "magnet": magnet,
+        "status": "pending_approval",
+        "torrentSize": int(size or 0),
+        "alternatives": [],
+    }
+    await CAT.insert_order(payload)
+    try:
+        order = DATA.create_order(payload)
+    except DATA.DataError as e:
+        raise HTTPException(e.status if e.status < 500 else status.HTTP_502_BAD_GATEWAY, e.message)
+    try:
+        DATA.log_activity(user["id"], "order", title_id, "вручную: " + payload["title"][:70])
+    except DATA.DataError:
+        pass
+    return {"order": order, "awaiting": True}
+
+
+@app.post("/api/admin/orders/manual")
+async def admin_order_manual(body: ManualOrderIn, request: Request) -> dict:
+    """Добавить раздачу по magnet-ссылке (только админ, чужим — 404)."""
+    user = await admin_user(request)
+    magnet = body.magnet.strip()
+    if not magnet.lower().startswith("magnet:?xt=urn:btih:"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Нужна magnet-ссылка вида magnet:?xt=urn:btih:…")
+    return await _queue_manual_order(user, body.title_id, magnet, body.name, 0)
+
+
+@app.post("/api/admin/orders/torrent")
+async def admin_order_torrent(request: Request, title_id: str = "", name: str = "") -> dict:
+    """Добавить раздачу .torrent-файлом: тело запроса — сам файл (до 4 МБ)."""
+    user = await admin_user(request)
+    raw = await request.body()
+    if not raw:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Пустой файл")
+    if len(raw) > 4_000_000:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, ".torrent больше 4 МБ")
+    try:
+        info = torrent_info(raw)
+    except ValueError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+    except Exception:  # noqa: BLE001 — битый bencode
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Не удалось разобрать .torrent")
+    magnet = torrent_magnet(info)
+    return await _queue_manual_order(user, title_id, magnet,
+                                     name or info.get("name") or "", info.get("size") or 0)
 
 
 # --------------------------- Ночное наполнение ---------------------------- #

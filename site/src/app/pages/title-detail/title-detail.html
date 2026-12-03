@@ -281,6 +281,35 @@
       </div>
     </div>
 
+    @if (isAdmin()) {
+      <details class="rounded-2xl bg-surface border border-border p-4">
+        <summary class="cursor-pointer text-sm font-semibold text-neon-violet">
+          Добавить раздачу вручную — magnet или .torrent
+        </summary>
+        <div class="mt-3 space-y-3">
+          <input [value]="manualMagnet()" (input)="setManualMagnet($event)"
+                 placeholder="magnet:?xt=urn:btih:…"
+                 class="w-full bg-surface2 border border-border rounded-xl px-3 py-2 text-sm text-white placeholder:text-mute focus:outline-none focus:border-neon-rose/50" />
+          <div class="flex flex-wrap items-center gap-2">
+            <button (click)="addManualMagnet()" [disabled]="manualBusy()"
+                    class="px-4 py-2 rounded-full bg-neon-rose/15 border border-neon-rose/50 text-neon-rose text-xs font-bold hover:bg-neon-rose/25 transition cursor-pointer disabled:opacity-50">
+              В очередь по magnet
+            </button>
+            <label class="px-4 py-2 rounded-full bg-surface2 border border-border text-xs font-bold text-mute hover:text-white transition cursor-pointer">
+              Загрузить .torrent
+              <input type="file" accept=".torrent,application/x-bittorrent" (change)="uploadTorrent($event)" class="hidden" />
+            </label>
+            @if (manualMsg()) {
+              <span class="text-[11px] text-mute">{{ manualMsg() }}</span>
+            }
+          </div>
+          <p class="text-[11px] text-mute">
+            Раздача попадёт в админку как «Ждёт одобрения» — качать начнёт только после «Одобрить и скачать».
+            Из .torrent берутся infohash, имя и трекеры; размер считается по файлам.
+          </p>
+        </div>
+      </details>
+    }
     @if (torrents() === null && !torrentsLoading()) {
       <button (click)="loadTorrents()"
               class="px-5 py-2.5 rounded-full bg-surface2 border border-neon-rose/40 text-neon-rose text-sm font-semibold hover:bg-neon-rose/10 transition cursor-pointer">

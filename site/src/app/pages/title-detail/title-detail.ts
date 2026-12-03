@@ -380,6 +380,60 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
     this.reload();
   }
 
+  /** Ручная раздача (админ): magnet-ссылка или .torrent-файл в очередь. */
+  protected readonly manualMagnet = signal('');
+  protected readonly manualMsg = signal('');
+  protected readonly manualBusy = signal(false);
+
+  protected setManualMagnet(e: Event): void {
+    this.manualMagnet.set((e.target as HTMLInputElement).value);
+  }
+
+  protected addManualMagnet(): void {
+    const magnet = this.manualMagnet().trim();
+    if (!/^magnet:\?xt=urn:btih:/i.test(magnet)) {
+      this.manualMsg.set('Нужна ссылка вида magnet:?xt=urn:btih:…');
+      return;
+    }
+    this.manualBusy.set(true);
+    this.http
+      .post<{ order: Order }>('/api/admin/orders/manual', { titleId: this.id, magnet })
+      .subscribe({
+        next: (r) => {
+          this.manualBusy.set(false);
+          this.manualMagnet.set('');
+          this.manualMsg.set('В очереди на одобрение: ' + (r.order?.id ?? 'ок'));
+        },
+        error: () => {
+          this.manualBusy.set(false);
+          this.manualMsg.set('Не принято: нужны права админа или ссылка битая');
+        },
+      });
+  }
+
+  protected uploadTorrent(e: Event): void {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    this.manualBusy.set(true);
+    this.http
+      .post<{ order: Order }>('/api/admin/orders/torrent', file, {
+        params: { title_id: this.id },
+        headers: { 'Content-Type': 'application/x-bittorrent' },
+      })
+      .subscribe({
+        next: (r) => {
+          this.manualBusy.set(false);
+          this.manualMsg.set(`В очереди: ${r.order?.id ?? 'ок'} (${file.name})`);
+        },
+        error: () => {
+          this.manualBusy.set(false);
+          this.manualMsg.set('Файл не принят: нужны права админа или это не .torrent');
+        },
+      });
+    input.value = '';
+  }
+
   private reload(): void {
     this.torrents.set(null);
     this.torrentsLoading.set(false);
