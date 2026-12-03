@@ -314,10 +314,31 @@
         }
       </div>
     }
+    @if (parts().length > 1 && torrents() !== null) {
+      <div class="flex flex-wrap items-center gap-2 pb-1" role="group" aria-label="Фильтр по части сезона">
+        <span class="text-[11px] uppercase tracking-wide text-mute">Часть</span>
+        @if (selectedPart() === null) {
+          <button aria-pressed="true"
+                  class="px-3 py-1 rounded-full bg-neon-violet/15 border border-neon-violet/50 text-[11px] font-bold text-neon-violet">все</button>
+        } @else {
+          <button (click)="pickPart(null)"
+                  class="px-3 py-1 rounded-full bg-surface2 border border-border text-[11px] font-bold text-mute hover:text-white transition cursor-pointer">все</button>
+        }
+        @for (p of parts(); track p) {
+          @if (selectedPart() === p) {
+            <button aria-pressed="true"
+                    class="px-3 py-1 rounded-full bg-neon-violet/15 border border-neon-violet/50 text-[11px] font-bold text-neon-violet">часть {{ p }}</button>
+          } @else {
+            <button (click)="pickPart(p)"
+                    class="px-3 py-1 rounded-full bg-surface2 border border-border text-[11px] font-bold text-mute hover:text-white transition cursor-pointer">часть {{ p }}</button>
+          }
+        }
+      </div>
+    }
     @if (torrents() && torrents()!.length === 0 && !torrentsLoading()) {
-      @if (selectedSeason()) {
+      @if (selectedSeason() || selectedPart()) {
         <p class="text-sm text-mute py-2">
-          В {{ selectedSeason() }}-м сезоне раздач нет.
+          В выбранном сезоне{{ selectedPart() ? ' и части' : '' }} раздач нет.
           <button (click)="pickSeason(null)" class="underline hover:text-white transition cursor-pointer">Показать все сезоны</button>
         </p>
       } @else {
@@ -342,6 +363,10 @@
               @if (r.seasonLabel) {
                 <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-surface2 border border-border text-neon-violet"
                       title="Сезоны в этой раздаче">{{ r.seasonLabel }}</span>
+              }
+              @if (r.voiceLabel) {
+                <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 max-w-[220px] truncate"
+                      [title]="'Озвучка в раздаче: ' + r.voiceLabel">🔊 {{ r.voiceLabel }}</span>
               }
               @if (r.year) {
                 @if (r.yearMatch) {

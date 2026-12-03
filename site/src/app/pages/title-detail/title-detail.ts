@@ -61,6 +61,9 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   protected readonly selectedSeason = signal<number | null>(null);
   /** Все сезоны, которые встречались в раздачах (не пропадают при фильтре). */
   protected readonly seasons = signal<number[]>([]);
+  /** Часть сезона (курс): «Season 1 Part 2» → P2. */
+  protected readonly selectedPart = signal<number | null>(null);
+  protected readonly parts = signal<number[]>([]);
 
   /**
    * Год тайтла, которого нет ни у одной раздачи (0 — всё в порядке).
@@ -366,6 +369,18 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   protected pickSeason(season: number | null): void {
     if (season === this.selectedSeason()) return;
     this.selectedSeason.set(season);
+    this.selectedPart.set(null); // часть относится к прошлому сезону — сбрасываем
+    this.reload();
+  }
+
+  /** Выбрать часть сезона (курс): «Season 1 Part 2» → &part=2. */
+  protected pickPart(part: number | null): void {
+    if (part === this.selectedPart()) return;
+    this.selectedPart.set(part);
+    this.reload();
+  }
+
+  private reload(): void {
     this.torrents.set(null);
     this.torrentsLoading.set(false);
     this.fetchTorrents();
@@ -374,7 +389,9 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   private fetchTorrents(): void {
     this.torrentsLoading.set(true);
     const season = this.selectedSeason();
-    const suffix = season ? `&season=${season}` : '';
+    const part = this.selectedPart();
+    const suffix =
+      (season ? `&season=${season}` : '') + (part ? `&part=${part}` : '');
     this.subs.add(
       this.http
         .get<TorrentResult[]>(`/api/torrents?title_id=${encodeURIComponent(this.id)}${suffix}`)
@@ -383,13 +400,17 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
             this.torrents.set(list);
             this.torrentsLoading.set(false);
             const merged = new Set(this.seasons());
+            const mergedParts = new Set(this.parts());
             for (const t of list) {
               for (const m of (t.seasonLabel ?? '').matchAll(/S(\d{1,2})/g)) {
                 const n = Number(m[1]);
                 if (n > 0) merged.add(n);
               }
+              const p = t.part ?? Number((t.partLabel ?? '').match(/P(\d)/)?.[1] ?? 0);
+              if (p > 0) mergedParts.add(p);
             }
             this.seasons.set([...merged].sort((a, b) => a - b));
+            this.parts.set([...mergedParts].sort((a, b) => a - b));
           },
           error: () => {
             this.torrents.set([]);

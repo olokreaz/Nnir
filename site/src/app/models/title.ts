@@ -48,6 +48,13 @@ export interface TorrentResult {
   seasonLabel?: string;
   /** Есть ли в раздаче выбранный сезон (для фильтра по сезону). */
   seasonMatch?: boolean;
+  /** Часть сезона (курс): 0 — не указана; P1/P2 в имени раздачи. */
+  part?: number;
+  partLabel?: string;
+  partMatch?: boolean;
+  /** Озвучки, заявленные в имени раздачи (студии, «Дубляж»). */
+  voice?: string[];
+  voiceLabel?: string;
   /** Год из имени раздачи (0 — не указан) и совпал ли он с годом тайтла. */
   year?: number;
   yearMatch?: boolean;

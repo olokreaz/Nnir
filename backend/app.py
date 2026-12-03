@@ -1294,12 +1294,18 @@ def _torrent_season(name: str) -> set[int] | None:
     for m in re.finditer(r"(?i)\bS(\d{1,2})(?:-S?(\d{1,2}))?(?:[EРP](\d{1,3}))?\b", s):
         a, b = int(m.group(1)), int(m.group(2) or m.group(1))
         seasons.update(range(min(a, b), max(a, b) + 1))
+    # «02x13-24 из 24» — сезон и диапазон серий (rutor так пишет вторые курсы).
+    for m in re.finditer(r"(?i)\b(\d{1,2})x(\d{1,3})(?:-(\d{1,3}))?\b", s):
+        season, start = int(m.group(1)), int(m.group(2))
+        end = int(m.group(3) or m.group(2))
+        if 1 <= season <= 30 and 0 <= start <= 200 and 0 <= end <= 200:
+            seasons.add(season)
     # Season N / Season N Part N
     for m in re.finditer(r"(?i)\bSeason\s+(\d{1,2})(?:\s*,?\s*(\d{1,2}))?\b", s):
         a, b = int(m.group(1)), int(m.group(2) or m.group(1))
         seasons.update(range(min(a, b), max(a, b) + 1))
-    # «Сезон N», «N сезон(а/ов)»
-    for m in re.finditer(r"(?i)(?:Сезон|Season)\s+(\d{1,2})", s):
+    # «Сезон N» (рус.) — но не «1 сезон 2 часть», где «сезон» идёт после числа.
+    for m in re.finditer(r"(?i)(?<!\d )(?<!\d)(?:Сезон|Season)\s+(\d{1,2})", s):
         seasons.add(int(m.group(1)))
     for m in re.finditer(r"(?i)\b(\d{1,2})\s+сезон", s):
         seasons.add(int(m.group(1)))
@@ -1316,6 +1322,100 @@ def _torrent_season(name: str) -> set[int] | None:
 
 _ROMAN_NUM = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7,
               "VIII": 8, "IX": 9, "X": 10}
+
+
+def _torrent_part(name: str) -> set[int] | None:
+    """Какая часть/курс сезона заявлена в имени раздачи.
+
+    Варианты: «Season 1 Part 2», «2 часть», «Cour 2», «2-й курс», «S02P1»,
+    а также rutor-разбивка по сериям «02x13-24 из 24» — там вторая часть
+    начинается с 13-й серии. None — часть не указана (целый сезон).
+    """
+    if not name:
+        return None
+    s = re.sub(r"\(.*?\)", "", name)
+    parts: set[int] = set()
+    for m in re.finditer(r"(?i)\bS\d{1,2}P(\d{1,2})\b", s):
+        parts.add(int(m.group(1)))
+    for m in re.finditer(r"(?i)\bpart\s*(\d{1,2}|[IVX]{1,4})\b", s):
+        raw = m.group(1).upper()
+        parts.add(_ROMAN_NUM.get(raw, 0) if raw.isalpha() else int(raw))
+    for m in re.finditer(r"(?i)(\d{1,2})\s*[-‐]?\s*(?:я|ой)?\s*част", s):
+        parts.add(int(m.group(1)))
+    for m in re.finditer(r"(?i)част\w*\s*(\d{1,2})", s):
+        parts.add(int(m.group(1)))
+    for m in re.finditer(r"(?i)\bcour\s*(\d{1,2})\b", s):
+        parts.add(int(m.group(1)))
+    for m in re.finditer(r"(?i)(\d{1,2})\s*[-‐]?\s*(?:й\s*)?курс", s):
+        parts.add(int(m.group(1)))
+    # «02x13-24 из 24»: диапазон в 12-13 серий = часть; 1-12 → 1, 13-24 → 2.
+    for m in re.finditer(r"(?i)\b\d{1,2}x(\d{1,3})(?:-(\d{1,3}))?\b", s):
+        start = int(m.group(1))
+        end = int(m.group(2) or m.group(1))
+        if 0 <= start <= 200 and 0 <= end <= 200 and end >= start and end - start <= 14:
+            parts.add((start - 1) // 12 + 1 if start > 0 else 1)
+    clean = {p for p in parts if 1 <= p <= 9}
+    return clean or None
+
+
+# Студии и типы озвучек, которые пишут в именах раздач (rutor — после «|»).
+_VOICE_STUDIOS = (
+    "AniLibria", "AniDUB", "AniStar", "AniPlague", "AniMedia", "AnimeVost",
+    "StudioBand", "DreamCast", "Dream Cast", "Jaskier", "LostFilm", "HDrezka",
+    "Кубик в Кубе", "Кириллица", "АМЕДИА", "AMEDIA", "Невафильм", "Первый канал",
+    "Goblin", "Пучков", "NewStation", "Crunchyroll", "Netflix", "Wakanim",
+    "JAM Club", "SHIZA Project", "Kansai", "Onibaku", "YakuSub",
+    "ТО Дубляжная", "Дубляж", "Многоголосый", "Двухголосый", "Одноголосый",
+    "Закадровый", "Любительский",
+)
+
+
+def _torrent_voice(name: str) -> list[str]:
+    """Озвучки, заявленные в имени раздачи: студии и типы («Дубляж»).
+
+    У rutor список идёт после вертикальной черты:
+    «… WEBRip 1080p | D, L | StudioBand, AniLibria». Берём известные студии
+    (они же дают «есть ли озвучка»), а хвост после «|» разбираем на имена,
+    отбрасывая коды вроде «D», «L», «A».
+    """
+    if not name:
+        return []
+    hits: list[tuple[int, int, str]] = []
+    for studio in _VOICE_STUDIOS:
+        for m in re.finditer(re.escape(studio), name, re.I):
+            hits.append((m.start(), m.end(), name[m.start():m.end()]))
+    tail = name.rsplit("|", 1)[-1] if "|" in name else ""
+    for piece in tail.split(","):
+        piece = piece.strip()
+        if not piece or len(piece) > 40:
+            continue
+        if re.search(r"(?i)\b(1080p|2160p|720p|BDRip|WEBRip|WEB-DL|HEVC|x264|x265|AVC|из \d+)\b", piece):
+            continue
+        pos = name.rfind(piece)
+        if pos >= 0:
+            hits.append((pos, pos + len(piece), piece))
+
+    # Порядок — как в имени; пересечения решаем в пользу длинного совпадения
+    # («ТО Дубляжная» важнее вложенного «Дубляж»).
+    hits.sort(key=lambda h: (h[0], -(h[1] - h[0])))
+    found: list[str] = []
+    seen: set[str] = set()
+    taken: list[tuple[int, int]] = []
+    for start, end, text in hits:
+        if any(not (end <= s or start >= e) for s, e in taken):
+            continue
+        value = text.strip(" ,|")
+        key = value.lower()
+        if len(value) < 2 or key in seen:
+            continue
+        if re.fullmatch(r"[A-Za-zА-Яа-я]?[0-9]{2,4}p?", value, re.I):  # 1080p, 720
+            continue
+        if re.fullmatch(r"[A-Za-zА-Яа-я]{1,2}", value):  # D, L, A, P
+            continue
+        seen.add(key)
+        taken.append((start, end))
+        found.append(value)
+    return found
 
 
 def _torrent_year(name: str) -> int | None:
@@ -1497,8 +1597,20 @@ def _filter_torrents_by_season(items: list[dict], season: int) -> list[dict]:
     return kept
 
 
+def _filter_torrents_by_part(items: list[dict], part: int) -> list[dict]:
+    """Оставить раздачи выбранной части/курса; без метки части — тоже (внизу)."""
+    kept: list[dict] = []
+    for t in items:
+        parts = _torrent_part(t.get("title") or "")
+        if parts is None or part in parts:
+            t["partMatch"] = bool(parts and part in parts)
+            kept.append(t)
+    return kept
+
+
 def _rank_torrents(items: list[dict], want_season: int | None,
-                   want_year: int | None = None) -> list[dict]:
+                   want_year: int | None = None,
+                   want_part: int | None = None) -> list[dict]:
     """Сортировка раздач: сначала совпавший год, потом сезон, потом сиды.
 
     Год важнее сезона: «Красотка» (1990) и её ремейк/одноимённые фильмы
@@ -1515,20 +1627,42 @@ def _rank_torrents(items: list[dict], want_season: int | None,
         return 1 if year == 0 else 2
 
     def season_key(t: dict) -> tuple:
-        st = _torrent_season(t.get("title") or "")
+        name = t.get("title") or ""
+        st = _torrent_season(name)
+        pt = _torrent_part(name)
         if want_season is None:
-            return (0, -(t.get("seeds") or 0))          # сезон тайтла неизвестен — по сидам
-        if st is None:
-            return (2, -(t.get("seeds") or 0))          # без сезона — может содержать любой
-        if want_season in st:
-            return (0, -(t.get("seeds") or 0))          # сам тайтл-сезон — вперёд
-        return (3, -(t.get("seeds") or 0))              # чужой сезон — вниз
+            season_rank = 0
+        elif st is None:
+            season_rank = 2
+        elif want_season in st:
+            season_rank = 0
+        else:
+            season_rank = 3
+        if want_part is None:
+            part_rank = 0
+        elif pt is None:
+            part_rank = 1
+        elif want_part in pt:
+            part_rank = 0
+        else:
+            part_rank = 2
+        return (season_rank, part_rank, -(t.get("seeds") or 0))
     ranked = sorted(items, key=lambda t: (year_key(t), season_key(t)))
-    # Подпись сезона для UI (пользователь видит, что выбирает).
+    # Подписи для UI: сезон, часть и заявленные озвучки.
     for t in ranked:
-        st = _torrent_season(t.get("title") or "")
+        name = t.get("title") or ""
+        st = _torrent_season(name)
+        pt = _torrent_part(name)
+        t["part"] = sorted(pt)[0] if pt else 0
+        t["partLabel"] = ", ".join(f"P{p}" for p in sorted(pt)) if pt else ""
         if st and not t.get("seasonLabel"):
-            t["seasonLabel"] = ", ".join(f"S{x:02d}" for x in sorted(st))
+            label = ", ".join(f"S{x:02d}" for x in sorted(st))
+            if pt and len(st) == 1:
+                label += " " + ", ".join(f"P{p}" for p in sorted(pt))
+            t["seasonLabel"] = label
+        voices = _torrent_voice(name)
+        t["voice"] = voices
+        t["voiceLabel"] = ", ".join(voices)
     # Чужие сезоны не скрываем полностью — просто уходят вниз; там могут быть
     # комплекты с перепутанной маркировкой, пользователь сам решит.
     return ranked
@@ -1606,7 +1740,8 @@ async def _torrents_live(query: str, anime: bool = False, imdb_id: str = "") -> 
 
 
 @app.get("/api/torrents")
-async def torrents(q: str = "", title_id: str = "", season: int = 0) -> list[dict]:
+async def torrents(q: str = "", title_id: str = "", season: int = 0,
+                   part: int = 0) -> list[dict]:
     query = q.strip()
     imdb_id = _title_imdb_id(title_id) if title_id else ""
     is_anime = False
@@ -1635,7 +1770,10 @@ async def torrents(q: str = "", title_id: str = "", season: int = 0) -> list[dic
     )
     if user_season:
         items = _filter_torrents_by_season(items, user_season)
-    return _rank_torrents(items, want_season, want_year)
+    user_part = part if 1 <= part <= 9 else None
+    if user_part:
+        items = _filter_torrents_by_part(items, user_part)
+    return _rank_torrents(items, want_season, want_year, user_part)
 
 
 class TorrentPeekIn(BaseModel):
