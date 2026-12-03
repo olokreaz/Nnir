@@ -1346,22 +1346,61 @@ def _annotate_years(items: list[dict], want_year: int | None) -> None:
         t["yearMatch"] = bool(want_year and year == want_year)
 
 
-def _original_title(row: dict | None) -> str:
-    """Английское название из OMDB — запасной запрос к трекерам.
+_ORIGINAL_TITLE_CACHE: dict[str, tuple[float, str]] = {}
+_ORIGINAL_TITLE_TTL_S = 6 * 3600
+
+
+def _has_cyrillic(value: str) -> bool:
+    return any("а" <= ch.lower() <= "я" for ch in value)
+
+
+def _tmdb_original_title(tmdb_id: int | str, media_type: str) -> str:
+    """Английское название из TMDB по id — с кешем на 6 часов.
+
+    В карточке каталога `omdb` может быть не OMDB, а метаданными TMDB
+    ({"source": "tmdb", "tmdbId": 114}) — тогда английского названия в строке
+    нет, и его надо спросить у TMDB.
+    """
+    key = f"{media_type}:{tmdb_id}"
+    hit = _ORIGINAL_TITLE_CACHE.get(key)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    if not TMDB.available():
+        return ""
+    kind = "tv" if media_type == "tv" else "movie"
+    data = TMDB.request(f"/{kind}/{tmdb_id}", {"language": "ru-RU"}) or {}
+    original = str(data.get("original_title") or data.get("original_name") or "").strip()
+    if _has_cyrillic(original):
+        original = ""
+    _ORIGINAL_TITLE_CACHE[key] = (time.time() + _ORIGINAL_TITLE_TTL_S, original)
+    return original
+
+
+async def _original_title(row: dict | None) -> str:
+    """Оригинальное (английское) название для запасного запроса к трекерам.
 
     «Красотка 1990» rutor не находит вовсе (поиск не склеивает имя и год),
-    а «Pretty Woman» сразу отдаёт раздачи 1990 года.
+    а «Pretty Woman» сразу отдаёт раздачи 1990 года. Название берём из
+    `omdb.Title` (карточки OMDB), иначе — из TMDB по `tmdbId`.
     """
     if not row:
         return ""
-    omdb = row.get("omdb") or {}
-    if not isinstance(omdb, dict):
-        return ""
-    original = str(omdb.get("Title") or "").strip()
     title = str(row.get("title") or "").strip()
-    if original and original.lower() != title.lower():
-        return original
-    return ""
+    meta = row.get("omdb") or {}
+    original = ""
+    tmdb_id: int | str = ""
+    media_type = "movie"
+    if isinstance(meta, dict):
+        original = str(meta.get("Title") or "").strip()
+        tmdb_id = meta.get("tmdbId") or ""
+        media_type = str(meta.get("mediaType") or "movie")
+    if not tmdb_id:
+        tmdb_id = row.get("tmdbId") or ""
+    if not original and tmdb_id:
+        original = await asyncio.to_thread(_tmdb_original_title, tmdb_id, media_type)
+    if not original or original.lower() == title.lower():
+        return ""
+    return original
 
 
 def _merge_torrents(base: list[dict], extra: list[dict]) -> list[dict]:
@@ -1571,7 +1610,7 @@ async def torrents(q: str = "", title_id: str = "") -> list[dict]:
                 # год первого сезона, и пак последнего сезона считался бы «чужим».
                 if category in {"classic", "rus"}:
                     want_year = int(row.get("year") or 0) or None
-                    alt_query = _original_title(row)
+                    alt_query = await _original_title(row)
     items = await _torrents_search(query, is_anime, imdb_id, want_year, alt_query)
     want_season = _title_season_raw(title_id) if title_id.startswith("shi") else None
     return _rank_torrents(items, want_season, want_year)
@@ -1652,7 +1691,7 @@ async def order_torrent(body: OrderIn, request: Request) -> dict:
     alt_query = ""
     if row is not None and (row.get("category") or "") in {"classic", "rus"}:
         want_year = int(row.get("year") or 0) or None
-        alt_query = _original_title(row)
+        alt_query = await _original_title(row)
     items = await _torrents_search(track_q, is_anime, imdb_id, want_year, alt_query)
     if not items:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Нет раздач на трекерах — заказ не создан.")
