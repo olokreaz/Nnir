@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -121,27 +122,160 @@ func EnsureWebCopy(ctx context.Context, p Paths, source string) (string, error) 
 	return out, nil
 }
 
-// HLS 打包: сегменты TS + VOD-плейлист. Нужен, когда браузер не берёт файл
-// напрямую (HEVC, AC-3 и т.п.) — тогда отдаём адаптивный поток через hls.js.
-func EnsureHLS(ctx context.Context, p Paths, source, outDir string) (string, error) {
-	index := filepath.Join(outDir, "index.m3u8")
-	if info, err := os.Stat(index); err == nil && info.Size() > 0 {
-		return index, nil
+// EnsureHLS собирает HLS. Если в файле несколько озвучек, делает мастер-плейлист
+// с отдельными аудиогруппами: тогда плеер показывает выбор дорожки. Видео при
+// этом копируется (если кодек браузерный) — перекодировать весь фильм не нужно.
+// Возвращает путь к плейлисту и список дорожек (для mediaInfo заказа).
+func EnsureHLS(ctx context.Context, p Paths, source, outDir string) (string, []AudioTrack, error) {
+	info, err := Probe(ctx, p.FFprobe, source)
+	if err != nil {
+		return "", nil, err
+	}
+	tracks := info.AudioTracks
+	multi := len(tracks) > 1
+	target := filepath.Join(outDir, "index.m3u8")
+	if multi {
+		target = filepath.Join(outDir, "master.m3u8")
+	}
+	if st, err := os.Stat(target); err == nil && st.Size() > 0 {
+		return target, tracks, nil
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Hour)
 	defer cancel()
-	args := []string{"-y", "-v", "error", "-i", source, "-map", "0:v:0", "-map", "0:a:0?",
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-		"-c:a", "aac", "-ac", "2", "-b:a", "160k",
-		"-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod",
-		"-hls_segment_filename", filepath.Join(outDir, "seg_%05d.ts"), index}
-	if err := exec.CommandContext(ctx, p.FFmpeg, args...).Run(); err != nil {
-		return "", fmt.Errorf("ffmpeg hls: %w", err)
+	if multi {
+		// Видео и каждая озвучка собираются отдельными HLS-потоками, а мастер
+		// пишем сами: ffmpeg подставляет name в путь и не даёт человеческих
+		// подписей в EXT-X-MEDIA, да и лишние audio-only варианты в списке
+		// качеств плееру не нужны.
+		if err := os.MkdirAll(filepath.Join(outDir, "0"), 0o755); err != nil {
+			return "", nil, err
+		}
+		videoArgs := []string{"-y", "-v", "error", "-i", source, "-map", "0:v:0"}
+		if videoOK[info.Video] {
+			videoArgs = append(videoArgs, "-c:v", "copy")
+		} else {
+			videoArgs = append(videoArgs, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p")
+		}
+		videoArgs = append(videoArgs, "-an", "-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod",
+			"-hls_segment_filename", filepath.Join(outDir, "0", "seg_%05d.ts"),
+			filepath.Join(outDir, "0", "index.m3u8"))
+		if out, err := exec.CommandContext(ctx, p.FFmpeg, videoArgs...).CombinedOutput(); err != nil {
+			return "", nil, fmt.Errorf("ffmpeg hls видео: %w: %s", err, strings.TrimSpace(string(out)))
+		}
+		for i := range tracks {
+			dir := filepath.Join(outDir, strconv.Itoa(i+1))
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return "", nil, err
+			}
+			audioArgs := []string{"-y", "-v", "error", "-i", source,
+				"-map", fmt.Sprintf("0:a:%d", i), "-vn",
+				"-c:a", "aac", "-ac", "2", "-b:a", "160k",
+				"-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod",
+				"-hls_segment_filename", filepath.Join(dir, "seg_%05d.ts"),
+				filepath.Join(dir, "index.m3u8")}
+			if out, err := exec.CommandContext(ctx, p.FFmpeg, audioArgs...).CombinedOutput(); err != nil {
+				return "", nil, fmt.Errorf("ffmpeg hls дорожка %d: %w: %s", i, err, strings.TrimSpace(string(out)))
+			}
+		}
+		bandwidth := 0
+		if st, err := os.Stat(source); err == nil && info.Duration > 0 {
+			bandwidth = int(float64(st.Size()*8) / info.Duration)
+		}
+		if err := os.WriteFile(target, hlsMaster(tracks, bandwidth), 0o644); err != nil {
+			return "", nil, err
+		}
+		return target, tracks, nil
 	}
-	return index, nil
+	args := []string{"-y", "-v", "error", "-i", source, "-map", "0:v:0", "-map", "0:a:0?"}
+	if videoOK[info.Video] {
+		args = append(args, "-c:v", "copy")
+	} else {
+		args = append(args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p")
+	}
+	args = append(args, "-c:a", "aac", "-ac", "2", "-b:a", "160k",
+		"-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod",
+		"-hls_segment_filename", filepath.Join(outDir, "seg_%05d.ts"),
+		target)
+	if out, err := exec.CommandContext(ctx, p.FFmpeg, args...).CombinedOutput(); err != nil {
+		return "", nil, fmt.Errorf("ffmpeg hls: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return target, tracks, nil
+}
+
+// hlsMaster собирает мастер-плейлист: один видео-вариант и аудиогруппа с
+// подписями дорожек. DEFAULT=YES ровно у одной — той, что помечена в файле
+// (иначе плеер возьмёт первую).
+func hlsMaster(tracks []AudioTrack, bandwidth int) []byte {
+	if bandwidth <= 0 {
+		bandwidth = 2_000_000
+	}
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n")
+	defaultIdx := 0
+	for i, t := range tracks {
+		if t.Default {
+			defaultIdx = i
+			break
+		}
+	}
+	for i, t := range tracks {
+		def := "NO"
+		if i == defaultIdx {
+			def = "YES"
+		}
+		fmt.Fprintf(&b,
+			"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"%s\",LANGUAGE=\"%s\",DEFAULT=%s,AUTOSELECT=YES,URI=\"%d/index.m3u8\"\n",
+			hlsName(t, i), hlsLanguage(t.Language), def, i+1)
+	}
+	fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,AUDIO=\"aud\"\n0/index.m3u8\n", bandwidth)
+	return []byte(b.String())
+}
+
+// hlsLanguage — язык для EXT-X-MEDIA: только буквы и дефис, иначе "und"
+// (ffmpeg не должен получить запятую/кавычку из тегов файла).
+func hlsLanguage(lang string) string {
+	lang = strings.ToLower(strings.TrimSpace(lang))
+	if lang == "" {
+		return "und"
+	}
+	for _, r := range lang {
+		if !(r >= 'a' && r <= 'z') && r != '-' {
+			return "und"
+		}
+	}
+	if len(lang) < 2 || len(lang) > 12 {
+		return "und"
+	}
+	return lang
+}
+
+// hlsName — подпись дорожки в меню плеера. Пробелы, запятые и двоеточия
+// ломают синтаксис -var_stream_map (там они разделители), поэтому они
+// заменяются подчёркиваниями; фронт показывает их как пробелы.
+func hlsName(t AudioTrack, i int) string {
+	name := strings.TrimSpace(t.Title)
+	if name == "" {
+		switch t.Language {
+		case "ru", "rus":
+			name = "Русский"
+		case "ja", "jpn":
+			name = "Японский"
+		case "en", "eng":
+			name = "Английский"
+		default:
+			name = fmt.Sprintf("Дорожка_%d", i+1)
+		}
+	}
+	name = strings.NewReplacer(",", "_", ":", "_", "\"", "_", " ", "_").Replace(name)
+	name = strings.Join(strings.Fields(name), "_")
+	name = strings.Trim(name, "_")
+	if name == "" {
+		name = fmt.Sprintf("Дорожка_%d", i+1)
+	}
+	return name
 }
 
 // Playable — короткий ответ, нужен ли HLS для файла.
@@ -175,13 +309,14 @@ func RemuxMp4(ctx context.Context, p Paths, source string) (string, error) {
 	return out, nil
 }
 
-// NeedHLS — файл нельзя отдать прогрессивно (видео-кодек не браузерный).
+// NeedHLS — файл нельзя отдать прогрессивно (видео-кодек не браузерный) или в
+// нём несколько озвучек: тогда только HLS умеет переключать дорожки в плеере.
 func NeedHLS(ctx context.Context, p Paths, source string) bool {
 	info, err := Probe(ctx, p.FFprobe, source)
 	if err != nil {
 		return true // не смогли прочитать — пусть соберётся, хуже не будет
 	}
-	return !videoOK[info.Video]
+	return !videoOK[info.Video] || len(info.AudioTracks) > 1
 }
 
 // NeedWebCopy — звук не браузерный (AC-3/DTS), нужна AAC-копия.

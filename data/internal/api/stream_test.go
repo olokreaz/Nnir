@@ -34,3 +34,39 @@ func TestRewritePlaylistKeyURI(t *testing.T) {
 		t.Fatalf("сегмент без токена: %s", out)
 	}
 }
+
+// Мастер-плейлист с озвучками: токен нужен и в URI аудиогрупп (EXT-X-MEDIA),
+// и в ссылках на варианты, иначе hls.js получит 401 на вторую дорожку.
+func TestRewritePlaylistMasterAudio(t *testing.T) {
+	in := "#EXTM3U\n" +
+		"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Русский\",LANGUAGE=\"ru\",DEFAULT=YES,URI=\"1/index.m3u8\"\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"aud\"\n" +
+		"0/index.m3u8\n"
+	out := string(rewritePlaylist([]byte(in), "abc"))
+	if !strings.Contains(out, `URI="1/index.m3u8?token=abc"`) {
+		t.Fatalf("аудиогруппа без токена:\n%s", out)
+	}
+	if !strings.Contains(out, "0/index.m3u8?token=abc") {
+		t.Fatalf("вариант без токена:\n%s", out)
+	}
+	if strings.Contains(out, "#EXT-X-MEDIA?token") {
+		t.Fatalf("тег испорчен:\n%s", out)
+	}
+}
+
+// Пути HLS: только известные имена и одна папка варианта, без выхода наружу.
+func TestHLSRelPath(t *testing.T) {
+	good := []string{"index.m3u8", "master.m3u8", "seg_00001.ts", "init.mp4", "0/index.m3u8", "12/seg_00042.ts"}
+	for _, p := range good {
+		if _, ok := hlsRelPath(p); !ok {
+			t.Fatalf("отклонили легальный путь %q", p)
+		}
+	}
+	bad := []string{"", "../secret", "0/../1/index.m3u8", "index.m3u8/../../x", "aud/index.m3u8",
+		"0/evil.sh", "seg_1.ts/../x", `0\index.m3u8`, "master.m3u8.bak"}
+	for _, p := range bad {
+		if _, ok := hlsRelPath(p); ok {
+			t.Fatalf("пропустили нелегальный путь %q", p)
+		}
+	}
+}

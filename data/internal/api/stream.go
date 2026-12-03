@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -281,9 +282,8 @@ func (s *Server) hlsFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ep := atoiDefault(r.PathValue("ep"), 1)
-	name := filepath.Base(r.PathValue("file"))
-	allowed := name == "index.m3u8" || strings.HasPrefix(name, "seg_") || name == "init.mp4"
-	if !allowed {
+	name, ok := hlsRelPath(r.PathValue("file"))
+	if !ok {
 		fail(w, http.StatusNotFound, "Файл не найден")
 		return
 	}
@@ -293,7 +293,7 @@ func (s *Server) hlsFile(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "HLS ещё не собран")
 		return
 	}
-	path := filepath.Join(filepath.Dir(source), "hls", strconv.Itoa(ep), name)
+	path := filepath.Join(filepath.Dir(source), "hls", strconv.Itoa(ep), filepath.FromSlash(name))
 	if _, ok := s.insideStreams(path); !ok {
 		fail(w, http.StatusNotFound, "Файл не найден")
 		return
@@ -308,9 +308,9 @@ func (s *Server) hlsFile(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusNotFound, "HLS ещё не собран")
 			return
 		}
-		// Токен пришёл в query — его нужно протащить в ссылки на сегменты,
-		// иначе hls.js запросит их без авторизации и получит 401. С cookie
-		// сессией ничего переписывать не надо.
+		// Токен пришёл в query — его нужно протащить в ссылки на сегменты
+		// (и в EXT-X-MEDIA мастер-плейлиста), иначе hls.js запросит их без
+		// авторизации и получит 401. С cookie сессией переписывать нечего.
 		if token := strings.TrimSpace(r.URL.Query().Get("token")); token != "" {
 			raw = rewritePlaylist(raw, token)
 		}
@@ -319,9 +319,46 @@ func (s *Server) hlsFile(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(raw)
 		return
 	}
-	w.Header().Set("Content-Type", "video/mp2t")
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".ts":
+		w.Header().Set("Content-Type", "video/mp2t")
+	case ".mp4", ".m4s":
+		w.Header().Set("Content-Type", "video/mp4")
+	default:
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	http.ServeFile(w, r, path)
+}
+
+// hlsRelPath проверяет путь внутри папки HLS: «index.m3u8», «master.m3u8»,
+// «seg_00001.ts», «init.mp4» или то же в подпапке варианта («0/index.m3u8»).
+// Всё остальное — 404: имена и папки приходят из URL, доверять им нельзя.
+func hlsRelPath(raw string) (string, bool) {
+	if raw == "" || strings.Contains(raw, "..") || strings.Contains(raw, "\\") {
+		return "", false
+	}
+	rel := strings.TrimPrefix(path.Clean("/"+raw), "/")
+	if rel == "" || rel == "." {
+		return "", false
+	}
+	parts := strings.Split(rel, "/")
+	last := parts[len(parts)-1]
+	allowed := last == "index.m3u8" || last == "master.m3u8" || last == "init.mp4" ||
+		(strings.HasPrefix(last, "seg_") &&
+			(strings.HasSuffix(last, ".ts") || strings.HasSuffix(last, ".m4s")))
+	if !allowed {
+		return "", false
+	}
+	if len(parts) == 1 {
+		return rel, true
+	}
+	if len(parts) == 2 {
+		if _, err := strconv.Atoi(parts[0]); err == nil {
+			return rel, true
+		}
+	}
+	return "", false
 }
 
 // rewritePlaylist добавляет ?token=... к ссылкам на сегменты (и к EXT-X-MAP),
@@ -331,8 +368,10 @@ func rewritePlaylist(raw []byte, token string) []byte {
 	lines := strings.Split(string(raw), "\n")
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#EXT-X-KEY") || strings.HasPrefix(trimmed, "#EXT-X-MAP") {
-			// URI внутри тега тоже нужен с токеном.
+		if trimmed == "" || strings.HasPrefix(trimmed, "#EXT-X-KEY") ||
+			strings.HasPrefix(trimmed, "#EXT-X-MAP") || strings.HasPrefix(trimmed, "#EXT-X-MEDIA") {
+			// URI внутри тега тоже нужен с токеном: ключ шифрования, init-сегмент
+			// или аудиогруппа мастер-плейлиста (EXT-X-MEDIA).
 			if idx := strings.Index(trimmed, "URI=\""); idx >= 0 {
 				rest := trimmed[idx+5:]
 				if end := strings.Index(rest, "\""); end >= 0 {

@@ -58,6 +58,7 @@
                 [src]="videoUrl()!"
                 [poster]="episodePreviewUrl(order()!, curEp())"
                 [chaptersSrc]="chaptersSrc()"
+                [audio]="episodeAudio()"
                 (timeUpdate)="onTime($event)"
                 (pause)="onPause($event)"
                 (loadedMetadata)="onMeta($event)"

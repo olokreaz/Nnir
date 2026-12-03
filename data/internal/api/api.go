@@ -126,7 +126,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/stream/{id}/episode-preview", s.episodePreview)
 	mux.HandleFunc("GET /api/stream/{id}/chapters", s.chaptersJSON)
 	mux.HandleFunc("GET /api/stream/{id}/chapters.vtt", s.chaptersVTT)
-	mux.HandleFunc("GET /api/stream/{id}/hls/{ep}/{file}", s.hlsFile)
+	mux.HandleFunc("GET /api/stream/{id}/hls/{ep}/{file...}", s.hlsFile)
 
 	// --- Статика артефактов ---
 	mux.HandleFunc("GET /posters/{name}", s.servePoster)

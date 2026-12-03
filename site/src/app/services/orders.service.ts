@@ -26,8 +26,24 @@ export interface Order {
   files?: { name: string; size: number; season?: number; episode?: number; label?: string }[];
   /** Текущая серия в плеере (для сериалов). */
   curEpisode?: number;
-  /** Что data уже собрала: { episodes: { "1": { hls, webcopy } } }. */
-  mediaInfo?: { episodes?: Record<string, { hls?: string; webcopy?: string }> };
+  /** Что data уже собрала: { episodes: { "1": { hls, webcopy, audio } } }. */
+  mediaInfo?: {
+    episodes?: Record<string, { hls?: string; webcopy?: string; audio?: AudioTrackInfo[] }>;
+  };
+}
+
+/**
+ * Аудиодорожка файла (озвучка). Index — порядок среди звуковых потоков;
+ * в HLS-мастере дорожки идут в том же порядке, поэтому по нему и сопоставляем.
+ */
+export interface AudioTrackInfo {
+  index: number;
+  stream?: number;
+  codec?: string;
+  channels?: number;
+  language?: string;
+  title?: string;
+  default?: boolean;
 }
 
 /** Одна альтернативная раздача (magnet) из трекерного поиска. */

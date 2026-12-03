@@ -3,6 +3,7 @@ import {
   CUSTOM_ELEMENTS_SCHEMA,
   OnDestroy,
   OnInit,
+  computed,
   inject,
   signal,
 } from '@angular/core';
@@ -40,6 +41,13 @@ export class WatchComponent implements OnInit, OnDestroy {
   protected readonly curEp = signal<number>(0);
   protected readonly chapters = signal<Chapter[]>([]);
   protected readonly chaptersSrc = signal('');
+
+  /** Озвучки текущей серии: их знает data (ffprobe), по ним строится меню. */
+  protected readonly episodeAudio = computed(() => {
+    const o = this.order();
+    if (!o) return [];
+    return o.mediaInfo?.episodes?.[String(this.curEp())]?.audio ?? [];
+  });
 
   private readonly ordersSvc = inject(OrdersService);
   private readonly watch = inject(WatchHistoryService);

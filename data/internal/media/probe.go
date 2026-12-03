@@ -23,9 +23,23 @@ type Info struct {
 	Audio    string
 	Channels int
 	Format   string
+	// AudioTracks — все аудиодорожки файла: у многоголосых раздач их несколько.
+	AudioTracks []AudioTrack
 }
 
-// Probe читает кодеки и длительность файла.
+// AudioTrack — одна аудиодорожка. Index — порядок среди звуковых потоков
+// (его и ждёт ffmpeg в -map 0:a:N и -var_stream_map a:N).
+type AudioTrack struct {
+	Index    int    `json:"index"`
+	Stream   int    `json:"stream"`
+	Codec    string `json:"codec"`
+	Channels int    `json:"channels"`
+	Language string `json:"language"`
+	Title    string `json:"title"`
+	Default  bool   `json:"default"`
+}
+
+// Probe читает кодеки, дорожки и длительность файла.
 func Probe(ctx context.Context, ffprobe, path string) (*Info, error) {
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
@@ -36,9 +50,14 @@ func Probe(ctx context.Context, ffprobe, path string) (*Info, error) {
 	}
 	var raw struct {
 		Streams []struct {
-			CodecType string `json:"codec_type"`
-			CodecName string `json:"codec_name"`
-			Channels  int    `json:"channels"`
+			Index       int               `json:"index"`
+			CodecType   string            `json:"codec_type"`
+			CodecName   string            `json:"codec_name"`
+			Channels    int               `json:"channels"`
+			Tags        map[string]string `json:"tags"`
+			Disposition struct {
+				Default int `json:"default"`
+			} `json:"disposition"`
 		} `json:"streams"`
 		Format struct {
 			Duration   string `json:"duration"`
@@ -61,6 +80,15 @@ func Probe(ctx context.Context, ffprobe, path string) (*Info, error) {
 				info.Audio = s.CodecName
 				info.Channels = s.Channels
 			}
+			info.AudioTracks = append(info.AudioTracks, AudioTrack{
+				Index:    len(info.AudioTracks),
+				Stream:   s.Index,
+				Codec:    s.CodecName,
+				Channels: s.Channels,
+				Language: strings.ToLower(strings.TrimSpace(s.Tags["language"])),
+				Title:    strings.TrimSpace(s.Tags["title"]),
+				Default:  s.Disposition.Default == 1,
+			})
 		}
 	}
 	return info, nil

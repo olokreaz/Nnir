@@ -65,11 +65,17 @@ func (s *Server) runJob(ctx context.Context, job *db.Job) {
 		}
 	case "hls":
 		outDir := filepath.Join(filepath.Dir(job.File), "hls", strconv.Itoa(job.Episode))
-		_, err = media.EnsureHLS(ctx, s.paths, job.File, outDir)
+		var index string
+		var tracks []media.AudioTrack
+		index, tracks, err = media.EnsureHLS(ctx, s.paths, job.File, outDir)
 		if err == nil {
-			_ = s.markMediaInfo(ctx, job, map[string]any{
-				"hls": "/api/stream/" + job.OrderID + "/hls/" + strconv.Itoa(job.Episode) + "/index.m3u8",
-			})
+			url := "/api/stream/" + job.OrderID + "/hls/" + strconv.Itoa(job.Episode) + "/" + filepath.Base(index)
+			patch := map[string]any{"hls": url}
+			if len(tracks) > 0 {
+				// Список дорожек — для меню «Озвучка» в плеере.
+				patch["audio"] = tracks
+			}
+			_ = s.markMediaInfo(ctx, job, patch)
 		}
 	default:
 		err = errors.New("неизвестный тип задания: " + job.Kind)
