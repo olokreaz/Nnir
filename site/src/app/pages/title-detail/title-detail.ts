@@ -384,6 +384,12 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   protected readonly manualMagnet = signal('');
   protected readonly manualMsg = signal('');
   protected readonly manualBusy = signal(false);
+  /** Сразу качать (true) или положить в очередь на одобрение (false). */
+  protected readonly manualStart = signal(true);
+
+  protected toggleManualStart(e: Event): void {
+    this.manualStart.set((e.target as HTMLInputElement).checked);
+  }
 
   protected setManualMagnet(e: Event): void {
     this.manualMagnet.set((e.target as HTMLInputElement).value);
@@ -397,7 +403,11 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
     }
     this.manualBusy.set(true);
     this.http
-      .post<{ order: Order }>('/api/admin/orders/manual', { titleId: this.id, magnet })
+      .post<{ order: Order }>('/api/admin/orders/manual', {
+        titleId: this.id,
+        magnet,
+        start: this.manualStart(),
+      })
       .subscribe({
         next: (r) => {
           this.manualBusy.set(false);
@@ -418,7 +428,7 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
     this.manualBusy.set(true);
     this.http
       .post<{ order: Order }>('/api/admin/orders/torrent', file, {
-        params: { title_id: this.id },
+        params: { title_id: this.id, start: this.manualStart() ? 1 : 0 },
         headers: { 'Content-Type': 'application/x-bittorrent' },
       })
       .subscribe({

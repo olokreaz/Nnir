@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS download_tasks (
     id           TEXT PRIMARY KEY,              -- совпадает с id заказа в nnir_core
     owner_id     TEXT NOT NULL DEFAULT '',      -- чей заказ; нужен для проверки прав на стрим
     title_hint   TEXT NOT NULL DEFAULT '',      -- для логов и имён папок, не для выборок
-    source       TEXT NOT NULL DEFAULT '',      -- magnet или http-ссылка
+    source       TEXT NOT NULL DEFAULT '',      -- что качать: magnet (или http-ссылка); метка трекера живёт в заказе
     episode      INTEGER NOT NULL DEFAULT 1,     -- какая серия заказана
     torrent_size BIGINT NOT NULL DEFAULT 0,      -- размер раздачи, если известен
     priority     INTEGER NOT NULL DEFAULT 0,     -- больше = качать раньше

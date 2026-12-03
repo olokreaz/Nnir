@@ -291,9 +291,14 @@
                  placeholder="magnet:?xt=urn:btih:…"
                  class="w-full bg-surface2 border border-border rounded-xl px-3 py-2 text-sm text-white placeholder:text-mute focus:outline-none focus:border-neon-rose/50" />
           <div class="flex flex-wrap items-center gap-2">
+            <label class="inline-flex items-center gap-2 text-xs text-mute cursor-pointer">
+              <input type="checkbox" [checked]="manualStart()" (change)="toggleManualStart($event)"
+                     class="accent-neon-rose" />
+              скачать сразу (без одобрения)
+            </label>
             <button (click)="addManualMagnet()" [disabled]="manualBusy()"
                     class="px-4 py-2 rounded-full bg-neon-rose/15 border border-neon-rose/50 text-neon-rose text-xs font-bold hover:bg-neon-rose/25 transition cursor-pointer disabled:opacity-50">
-              В очередь по magnet
+              Добавить по magnet
             </button>
             <label class="px-4 py-2 rounded-full bg-surface2 border border-border text-xs font-bold text-mute hover:text-white transition cursor-pointer">
               Загрузить .torrent

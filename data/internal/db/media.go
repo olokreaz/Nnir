@@ -66,7 +66,7 @@ func (m *MediaStore) CreateTask(ctx context.Context, o *OrderInput) error {
 		INSERT INTO download_tasks (id, owner_id, title_hint, source, episode, torrent_size,
 			status, progress, file_path, file_size, preview, error, media_info, created_at, updated_at)
 		VALUES ($1::text, COALESCE($2::text,''), COALESCE($3::text,''),
-			COALESCE(NULLIF($4::text,''), NULLIF($5::text,''), ''),
+			COALESCE(NULLIF($5::text,''), NULLIF($4::text,''), ''),
 			COALESCE($13::int,1), COALESCE($14::bigint,0),
 			$6::text, COALESCE($7::double precision,0),
 			COALESCE($8::text,''), COALESCE($9::bigint,0), COALESCE($10::text,''),

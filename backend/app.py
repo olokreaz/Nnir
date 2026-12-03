@@ -2035,14 +2035,16 @@ class ManualOrderIn(BaseModel):
     title_id: str = Field(alias="titleId")
     magnet: str = ""
     name: str = ""
+    # Админ добавляет раздачу осознанно — по умолчанию сразу в загрузку.
+    start: bool = True
 
     class Config:
         populate_by_name = True
 
 
 async def _queue_manual_order(user: dict, title_id: str, magnet: str,
-                              title: str, size: int) -> dict:
-    """Ручная раздача сразу в очередь на одобрение — мимо поиска трекеров."""
+                              title: str, size: int, start: bool = True) -> dict:
+    """Ручная раздача: сразу в загрузку или в очередь на одобрение."""
     title_id = title_id.strip()
     row = await CAT.title_row(title_id) if title_id else None
     run_title = (row or {}).get("title") or ""
@@ -2059,7 +2061,7 @@ async def _queue_manual_order(user: dict, title_id: str, magnet: str,
         "episode": 1,
         "source": "manual",
         "magnet": magnet,
-        "status": "pending_approval",
+        "status": "queued" if start else "pending_approval",
         "torrentSize": int(size or 0),
         "alternatives": [],
     }
@@ -2072,7 +2074,7 @@ async def _queue_manual_order(user: dict, title_id: str, magnet: str,
         DATA.log_activity(user["id"], "order", title_id, "вручную: " + payload["title"][:70])
     except DATA.DataError:
         pass
-    return {"order": order, "awaiting": True}
+    return {"order": order, "awaiting": not start}
 
 
 @app.post("/api/admin/orders/manual")
@@ -2083,11 +2085,12 @@ async def admin_order_manual(body: ManualOrderIn, request: Request) -> dict:
     if not magnet.lower().startswith("magnet:?xt=urn:btih:"):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             "Нужна magnet-ссылка вида magnet:?xt=urn:btih:…")
-    return await _queue_manual_order(user, body.title_id, magnet, body.name, 0)
+    return await _queue_manual_order(user, body.title_id, magnet, body.name, 0, body.start)
 
 
 @app.post("/api/admin/orders/torrent")
-async def admin_order_torrent(request: Request, title_id: str = "", name: str = "") -> dict:
+async def admin_order_torrent(request: Request, title_id: str = "", name: str = "",
+                              start: int = 1) -> dict:
     """Добавить раздачу .torrent-файлом: тело запроса — сам файл (до 4 МБ)."""
     user = await admin_user(request)
     raw = await request.body()
@@ -2103,7 +2106,8 @@ async def admin_order_torrent(request: Request, title_id: str = "", name: str = 
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Не удалось разобрать .torrent")
     magnet = torrent_magnet(info)
     return await _queue_manual_order(user, title_id, magnet,
-                                     name or info.get("name") or "", info.get("size") or 0)
+                                     name or info.get("name") or "", info.get("size") or 0,
+                                     bool(start))
 
 
 # --------------------------- Ночное наполнение ---------------------------- #
