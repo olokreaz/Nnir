@@ -230,10 +230,18 @@ async def current_user(request: Request) -> dict:
 
 
 async def admin_user(request: Request) -> dict:
-    user = await current_user(request)
-    if not user.get("isAdmin"):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Нужны права администратора.")
-    return user
+    """Админский домен не подтверждает, что он существует.
+
+    Аноним, обычный пользователь и забаненный получают 404 — как будто такого
+    пути нет. Прежние 401/403 выдавали наличие админки и приглашали перебирать
+    её эндпоинты; «просим войти» остаётся только у обычных закрытых разделов.
+    """
+    if not core_db.available():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "База мозга не подключена")
+    user = await core_db.user_by_token(_token(request))
+    if not user or user.get("banned") or not user.get("is_admin"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Не найдено")
+    return _user_dto(user)
 
 
 # ------------------------- Поиск (чистые функции) -------------------------- #
@@ -1149,7 +1157,9 @@ def titles_by_genre(
 
 
 @app.post("/api/omdb/refresh")
-async def omdb_refresh() -> dict:
+async def omdb_refresh(request: Request) -> dict:
+    # Ручной запуск обогащения — админская операция: чужому 404, как и всей админке.
+    await admin_user(request)
     asyncio.get_running_loop().create_task(_refresh_all_guarded())
     return {"started": True, "note": "обогащение идёт в фоне — статус в omdb каждого тайтла"}
 
@@ -1756,14 +1766,8 @@ async def discover_run(request: Request, limit: int = Query(default=0, ge=0, le=
 
 
 @app.get("/api/discover/status")
-def discover_status(request: Request) -> dict:
-    token = _token_of(request)
-    row = core_db.run_sync(lambda: core_db.user_by_token(token)) if token else None
-    user = _user_dto(row) if row else None
-    if not user:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется авторизация.")
-    if not user.get("isAdmin"):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Нужны права администратора.")
+async def discover_status(request: Request) -> dict:
+    await admin_user(request)
     return {
         "runs": CAT.run_sync(lambda: CAT.runs(10)) or [],
         "seen": CAT.run_sync(CAT.seen_stats) or {},
@@ -2340,10 +2344,8 @@ async def delete_order(order_id: str, request: Request) -> dict:
 # файлы и его воркеры.
 
 async def _require_admin(request: Request) -> dict:
-    user = await _session_user(request)
-    if not user.get("is_admin"):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Нужны права администратора.")
-    return user
+    """То же, что admin_user: чужому — 404, а не рассказ о правах."""
+    return await admin_user(request)
 
 
 @app.get("/api/admin/stats")

@@ -344,13 +344,13 @@ func (s *Server) requireUser(w http.ResponseWriter, r *http.Request, stream bool
 	return u, true
 }
 
+// requireAdmin — админские операции с файлами (webcopy, upload). Чужому
+// отвечаем 404, как будто маршрута нет: прежние 401/403 подтверждали
+// существование админки и приглашали перебирать её пути.
 func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) (*db.User, bool) {
-	u, ok := s.requireUser(w, r, false)
-	if !ok {
-		return nil, false
-	}
-	if !u.IsAdmin {
-		fail(w, http.StatusForbidden, "Нужны права администратора.")
+	u, err := s.userByToken(r.Context(), s.bearerOrCookie(r))
+	if err != nil || u == nil || u.Banned || !u.IsAdmin {
+		fail(w, http.StatusNotFound, "Не найдено")
 		return nil, false
 	}
 	return u, true

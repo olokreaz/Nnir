@@ -1,7 +1,13 @@
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
 import { AuthService } from '../../services/auth.service';
+
+/** Куда вернуть после входа: только внутренний путь, без открытого редиректа. */
+function safeNext(raw: string | null): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/auth')) return '/';
+  return raw;
+}
 
 /**
  * Страница входа/регистрации.
@@ -28,6 +34,7 @@ export class AuthComponent implements OnInit, OnDestroy {
   private readonly subs = new Subscription();
   private auth = inject(AuthService);
   private router = inject(Router);
+  private route = inject(ActivatedRoute);
 
   ngOnInit(): void {
     this.subs.add(
@@ -69,7 +76,7 @@ export class AuthComponent implements OnInit, OnDestroy {
       this.auth.login(email, password).subscribe({
         next: () => {
           this.busy.set(false);
-          this.router.navigate(['/']);
+          this.router.navigateByUrl(safeNext(this.route.snapshot.queryParamMap.get('next')));
         },
         error: (err: Error) => {
           this.busy.set(false);
@@ -130,7 +137,7 @@ export class AuthComponent implements OnInit, OnDestroy {
       this.auth.verify(code).subscribe({
         next: () => {
           this.busy.set(false);
-          this.router.navigate(['/']);
+          this.router.navigateByUrl(safeNext(this.route.snapshot.queryParamMap.get('next')));
         },
         error: (err: Error) => {
           this.busy.set(false);
