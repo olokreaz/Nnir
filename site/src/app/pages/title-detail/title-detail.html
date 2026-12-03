@@ -154,10 +154,10 @@
     </div>
 
     <form class="mt-5 max-w-2xl space-y-3" (submit)="addComment($event, nameInput, textInput)">
-      <input #nameInput type="text" placeholder="Ваше имя (на ПР3 — из профиля)"
+      <input #nameInput type="text" placeholder="Ваше имя (на ПР3 — из профиля)" enterkeyhint="next" autocomplete="name"
              class="w-full sm:w-64 bg-surface border border-border rounded-full px-4 py-2.5 text-sm text-pastel placeholder:text-mute focus:outline-none focus:border-neon-violet/60 transition" />
       <div class="flex items-center w-full bg-surface border border-border rounded-full px-4 focus-within:border-neon-violet/60 transition">
-        <input #textInput type="text" placeholder="Ваш комментарий…"
+        <input #textInput type="text" placeholder="Ваш комментарий…" enterkeyhint="send"
                class="flex-1 bg-transparent py-2.5 text-sm text-pastel placeholder:text-mute focus:outline-none" />
         <button type="submit" [disabled]="posting()"
                 class="shrink-0 px-5 text-sm font-semibold text-neon-rose hover:text-pastel disabled:opacity-50 transition">

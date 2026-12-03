@@ -43,11 +43,13 @@
             <div>
               <label class="text-xs text-mute mb-1.5 block">Email</label>
               <input #loginEmail type="email" placeholder="name@mail.ru"
+                     autocomplete="username" enterkeyhint="next" autocapitalize="none"
                      class="w-full bg-surface2 border border-border rounded-2xl px-4 py-2.5 text-sm text-pastel placeholder:text-mute focus:outline-none focus:border-neon-violet/60 transition" />
             </div>
             <div>
               <label class="text-xs text-mute mb-1.5 block">Пароль</label>
               <input #loginPassword type="password" placeholder="••••••••"
+                     autocomplete="current-password" enterkeyhint="go"
                      class="w-full bg-surface2 border border-border rounded-2xl px-4 py-2.5 text-sm text-pastel placeholder:text-mute focus:outline-none focus:border-neon-violet/60 transition" />
             </div>
 
@@ -68,16 +70,19 @@
             <div>
               <label class="text-xs text-mute mb-1.5 block">Имя</label>
               <input #regName type="text" placeholder="Как вас зовут"
+                     autocomplete="name" enterkeyhint="next"
                      class="w-full bg-surface2 border border-border rounded-2xl px-4 py-2.5 text-sm text-pastel placeholder:text-mute focus:outline-none focus:border-neon-violet/60 transition" />
             </div>
             <div>
               <label class="text-xs text-mute mb-1.5 block">Email</label>
               <input #regEmail type="email" placeholder="name@mail.ru"
+                     autocomplete="email" enterkeyhint="next" autocapitalize="none"
                      class="w-full bg-surface2 border border-border rounded-2xl px-4 py-2.5 text-sm text-pastel placeholder:text-mute focus:outline-none focus:border-neon-violet/60 transition" />
             </div>
             <div>
               <label class="text-xs text-mute mb-1.5 block">Пароль</label>
               <input #regPassword type="password" placeholder="Не короче 6 символов"
+                     autocomplete="new-password" enterkeyhint="go"
                      class="w-full bg-surface2 border border-border rounded-2xl px-4 py-2.5 text-sm text-pastel placeholder:text-mute focus:outline-none focus:border-neon-violet/60 transition" />
             </div>
 
@@ -105,6 +110,7 @@
               <div>
                 <label class="text-xs text-mute mb-1.5 block">Код из письма</label>
                 <input #codeInput type="text" inputmode="numeric" maxlength="6" placeholder="000000"
+                       autocomplete="one-time-code" enterkeyhint="go"
                        class="w-full bg-surface2 border border-border rounded-2xl px-4 py-3 text-center text-lg font-bold tracking-[0.5em] text-pastel placeholder:text-mute focus:outline-none focus:border-neon-violet/60 transition" />
               </div>
 

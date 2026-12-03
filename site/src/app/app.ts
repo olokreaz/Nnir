@@ -29,8 +29,13 @@ export class App implements OnInit, OnDestroy {
     this.subs.unsubscribe();
   }
 
-  /** Поиск: ввод → переход на /search?q=... (без перезагрузки). */
-  search(input: HTMLInputElement): void {
+  /**
+   * Поиск: submit формы — единственный надёжный путь на iPhone. Клавиша
+   * «Найти» на клавиатуре iOS отправляет форму, а не keyup.enter, поэтому
+   * строка поиска живёт в <form>, а не в div с обработчиком клавиш.
+   */
+  search(event: Event, input: HTMLInputElement): void {
+    event.preventDefault();
     const q = input.value.trim();
     if (!q) return;
     this.router.navigate(['/search'], { queryParams: { q } });
