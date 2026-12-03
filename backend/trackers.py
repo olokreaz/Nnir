@@ -165,7 +165,7 @@ def search_rutor(query: str) -> list[dict]:
         results.append({
             "tracker": "rutor",
             "trackerName": "rutor.info",
-            "title": title[:200],
+            "title": title[:400],
             "size": size,
             "sizeBytes": _size_bytes(size),
             "seeds": int(nums[0]) if nums else 0,
@@ -207,7 +207,7 @@ def search_tpb(query: str) -> list[dict]:
         results.append({
             "tracker": "tpb",
             "trackerName": "The Pirate Bay",
-            "title": title[:200],
+            "title": title[:400],
             "size": size,
             "sizeBytes": _size_bytes(size),
             "seeds": int(tds[5]) if len(tds) > 5 and tds[5].isdigit() else 0,
@@ -250,7 +250,7 @@ def search_nyaa(query: str) -> list[dict]:
         results.append({
             "tracker": "nyaa",
             "trackerName": "nyaa.si",
-            "title": title[:200],
+            "title": title[:400],
             "size": size,
             "sizeBytes": _size_bytes(size),
             "seeds": int(tds[5]) if len(tds) > 5 and tds[5].isdigit() else 0,
