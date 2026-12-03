@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import threading
-from datetime import timezone
+from datetime import datetime, timezone
 from typing import Any
 
 import asyncpg
@@ -243,3 +243,216 @@ def _title_dto(r) -> dict[str, Any]:
     if r["seasons"] is not None:
         dto["seasons"] = r["seasons"]
     return dto
+
+
+# ------------------------------- Статистика -------------------------------- #
+#
+# Срезы метрик для дашбордов админки и для выгрузки модели. Таблица своя:
+# nnir_core — домен мозга, и он же её создаёт, чтобы не зависеть от миграций
+# data (та ходит только в nnir_media). Храним по одному срезу на интервал,
+# графики собираются из истории, а не из живых COUNT(*) на каждый запрос.
+
+# Диапазон → (окно, размер корзины в секундах, подпись). Корзины считаем от
+# эпохи: date_trunc не умеет «6 hours», а ровные часы/сутки нужны графику.
+STATS_RANGES: dict[str, tuple[str, int, str]] = {
+    "24h": ("24 hours", 3600, "1h"),
+    "7d": ("7 days", 6 * 3600, "6h"),
+    "30d": ("30 days", 24 * 3600, "1d"),
+}
+
+
+async def ensure_stats_schema() -> None:
+    """Создать таблицу срезов. Идемпотентно, вызывается на старте и лениво."""
+    async with (await pool()).acquire() as con:
+        await con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS stats_snapshots (
+                id BIGSERIAL PRIMARY KEY,
+                taken_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                users INT NOT NULL DEFAULT 0,
+                admins INT NOT NULL DEFAULT 0,
+                banned INT NOT NULL DEFAULT 0,
+                titles INT NOT NULL DEFAULT 0,
+                favorites INT NOT NULL DEFAULT 0,
+                comments INT NOT NULL DEFAULT 0,
+                watch INT NOT NULL DEFAULT 0,
+                orders INT NOT NULL DEFAULT 0,
+                active INT NOT NULL DEFAULT 0,
+                pending INT NOT NULL DEFAULT 0,
+                ready INT NOT NULL DEFAULT 0,
+                errors INT NOT NULL DEFAULT 0,
+                rejected INT NOT NULL DEFAULT 0,
+                bytes BIGINT NOT NULL DEFAULT 0,
+                jobs_queued INT NOT NULL DEFAULT 0,
+                jobs_running INT NOT NULL DEFAULT 0,
+                jobs_errors INT NOT NULL DEFAULT 0,
+                new_users INT NOT NULL DEFAULT 0,
+                new_titles INT NOT NULL DEFAULT 0,
+                new_orders INT NOT NULL DEFAULT 0,
+                activity JSONB NOT NULL DEFAULT '{}'::jsonb
+            )
+            """
+        )
+        await con.execute(
+            "CREATE INDEX IF NOT EXISTS stats_snapshots_taken_idx ON stats_snapshots (taken_at DESC)"
+        )
+
+
+async def collect_snapshot(extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Снять один срез счётчиков и записать его в историю.
+
+    extra — то, что знает только data (объём папок, очередь ffmpeg); если data
+    недоступна, срез всё равно пишется с нулями, а не теряется.
+    """
+    extra = extra or {}
+    async with (await pool()).acquire() as con:
+        row = await con.fetchrow(
+            """
+            SELECT
+              (SELECT COUNT(*) FROM users) AS users,
+              (SELECT COUNT(*) FROM users WHERE is_admin) AS admins,
+              (SELECT COUNT(*) FROM users WHERE banned) AS banned,
+              (SELECT COUNT(*) FROM titles) AS titles,
+              (SELECT COUNT(*) FROM favorites) AS favorites,
+              (SELECT COUNT(*) FROM comments) AS comments,
+              (SELECT COUNT(*) FROM watch_progress) AS watch,
+              (SELECT COUNT(*) FROM orders) AS orders,
+              (SELECT COUNT(*) FROM orders WHERE status IN ('queued','downloading')) AS active,
+              (SELECT COUNT(*) FROM orders WHERE status = 'pending_approval') AS pending,
+              (SELECT COUNT(*) FROM orders WHERE status = 'ready') AS ready,
+              (SELECT COUNT(*) FROM orders WHERE status = 'error') AS errors,
+              (SELECT COUNT(*) FROM orders WHERE status = 'rejected') AS rejected,
+              (SELECT COUNT(*) FROM users WHERE created_at > now() - interval '24 hours') AS new_users,
+              (SELECT COUNT(*) FROM titles WHERE added_at > now() - interval '24 hours') AS new_titles,
+              (SELECT COUNT(*) FROM orders WHERE created_at > now() - interval '24 hours') AS new_orders,
+              (SELECT COALESCE(SUM(file_size), 0) FROM orders WHERE status = 'ready') AS ready_bytes
+            """
+        )
+        activity_rows = await con.fetch(
+            """
+            SELECT type, COUNT(*) AS cnt FROM activity
+            WHERE created_at > now() - interval '24 hours'
+            GROUP BY type ORDER BY cnt DESC
+            """
+        )
+        activity = {r["type"]: int(r["cnt"]) for r in activity_rows}
+        values = {
+            "users": int(row["users"]),
+            "admins": int(row["admins"]),
+            "banned": int(row["banned"]),
+            "titles": int(row["titles"]),
+            "favorites": int(row["favorites"]),
+            "comments": int(row["comments"]),
+            "watch": int(row["watch"]),
+            "orders": int(row["orders"]),
+            "active": int(row["active"]),
+            "pending": int(row["pending"]),
+            "ready": int(row["ready"]),
+            "errors": int(row["errors"]),
+            "rejected": int(row["rejected"]),
+            "bytes": int(extra.get("bytes") or row["ready_bytes"] or 0),
+            "jobs_queued": int(extra.get("jobsQueued") or 0),
+            "jobs_running": int(extra.get("jobsRunning") or 0),
+            "jobs_errors": int(extra.get("jobsErrors") or 0),
+            "new_users": int(row["new_users"]),
+            "new_titles": int(row["new_titles"]),
+            "new_orders": int(row["new_orders"]),
+            "activity": json.dumps(activity, ensure_ascii=False),
+        }
+        cols = ", ".join(values)
+        # activity — jsonb: без явного каста Postgres увидит text и откажет.
+        marks = ", ".join(
+            f"${i}" + ("::jsonb" if col == "activity" else "")
+            for i, col in enumerate(values, start=1)
+        )
+        await con.execute(
+            f"INSERT INTO stats_snapshots ({cols}) VALUES ({marks})",
+            *values.values(),
+        )
+    return _point_dto(
+        {"taken_at": None, **{k: v for k, v in values.items() if k != "activity"},
+         "activity": activity},
+        taken_at_iso=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+
+def _point_dto(row, taken_at_iso: str | None = None) -> dict[str, Any]:
+    """Строка среза → DTO для фронта и выгрузки (camelCase, как весь API)."""
+    taken = taken_at_iso
+    if taken is None and row.get("taken_at") is not None:
+        taken = row["taken_at"].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    activity = row.get("activity") or {}
+    if isinstance(activity, str):
+        try:
+            activity = json.loads(activity)
+        except (TypeError, ValueError):
+            activity = {}
+    return {
+        "t": taken or "",
+        "users": int(row.get("users") or 0),
+        "admins": int(row.get("admins") or 0),
+        "banned": int(row.get("banned") or 0),
+        "titles": int(row.get("titles") or 0),
+        "favorites": int(row.get("favorites") or 0),
+        "comments": int(row.get("comments") or 0),
+        "watch": int(row.get("watch") or 0),
+        "orders": int(row.get("orders") or 0),
+        "active": int(row.get("active") or 0),
+        "pending": int(row.get("pending") or 0),
+        "ready": int(row.get("ready") or 0),
+        "errors": int(row.get("errors") or 0),
+        "rejected": int(row.get("rejected") or 0),
+        "bytes": int(row.get("bytes") or 0),
+        "jobsQueued": int(row.get("jobs_queued") or 0),
+        "jobsRunning": int(row.get("jobs_running") or 0),
+        "jobsErrors": int(row.get("jobs_errors") or 0),
+        "newUsers": int(row.get("new_users") or 0),
+        "newTitles": int(row.get("new_titles") or 0),
+        "newOrders": int(row.get("new_orders") or 0),
+        "activity": activity if isinstance(activity, dict) else {},
+    }
+
+
+async def stats_history(range_name: str = "24h") -> tuple[str, str, list[dict[str, Any]]]:
+    """История срезов, по одной точке на корзину (последний срез в корзине).
+
+    Корзина — кратные секундам от эпохи: так 6-часовые и суточные окна
+    получаются без date_trunc, который знает только одиночные единицы.
+    """
+    window, seconds, label = STATS_RANGES.get(range_name, STATS_RANGES["24h"])
+    async with (await pool()).acquire() as con:
+        rows = await con.fetch(
+            """
+            SELECT DISTINCT ON (bucket) bucket, *
+            FROM (
+                SELECT to_timestamp(
+                           floor(
+                               (extract(epoch FROM taken_at))::double precision
+                               / $2::double precision
+                           ) * $2::double precision
+                       ) AS bucket, *
+                FROM stats_snapshots
+                WHERE taken_at > now() - $1::text::interval
+            ) s
+            ORDER BY bucket, taken_at DESC
+            """,
+            window,
+            float(seconds),
+        )
+    return range_name, label, [_point_dto(dict(r)) for r in rows]
+
+
+async def latest_snapshot() -> dict[str, Any] | None:
+    async with (await pool()).acquire() as con:
+        row = await con.fetchrow(
+            "SELECT * FROM stats_snapshots ORDER BY taken_at DESC LIMIT 1"
+        )
+    return _point_dto(dict(row)) if row else None
+
+
+async def prune_stats(retention_days: int) -> None:
+    async with (await pool()).acquire() as con:
+        await con.execute(
+            "DELETE FROM stats_snapshots WHERE taken_at < now() - ($1 || ' days')::interval",
+            str(max(1, int(retention_days))),
+        )

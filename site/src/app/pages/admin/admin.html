@@ -1,7 +1,7 @@
 <main class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
   <div class="flex flex-wrap items-center gap-3 mb-1">
     <h1 class="text-2xl sm:text-3xl font-bold">Панель админа</h1>
-    <button (click)="load()" class="ml-auto px-3 py-1.5 rounded-full bg-surface2 border border-border text-xs text-mute hover:text-white transition cursor-pointer">
+    <button (click)="refresh()" class="ml-auto px-3 py-1.5 rounded-full bg-surface2 border border-border text-xs text-mute hover:text-white transition cursor-pointer">
       ↻ Обновить
     </button>
   </div>
@@ -78,4 +78,132 @@
       </div>
     </div>
   }
+
+  <!-- Динамика: срезы из nnir_core.stats_snapshots, они же уходят модели -->
+  <section class="mt-10">
+    <div class="flex flex-wrap items-center gap-3 mb-3">
+      <h2 class="text-lg font-bold">Динамика</h2>
+      <div class="ml-auto inline-flex rounded-full border border-border bg-surface overflow-hidden text-xs">
+        @for (r of ranges; track r.id) {
+          <button
+            (click)="setRange(r.id)"
+            class="px-3 py-1.5 transition cursor-pointer"
+            [class.text-white]="range() === r.id"
+            [class.text-mute]="range() !== r.id"
+            [class.bg-surface2]="range() === r.id"
+          >{{ r.label }}</button>
+        }
+      </div>
+    </div>
+
+    <div class="rounded-2xl bg-surface border border-border p-3 flex flex-wrap items-center gap-2 mb-4">
+      <button (click)="takeSnapshot()" class="px-3 py-1.5 rounded-full bg-surface2 border border-border text-xs text-mute hover:text-white transition cursor-pointer">
+        📸 Снять срез
+      </button>
+      <button (click)="copyForModel()" class="px-3 py-1.5 rounded-full bg-surface2 border border-border text-xs text-mute hover:text-white transition cursor-pointer">
+        📋 Скопировать для модели
+      </button>
+      <button (click)="downloadJson()" class="px-3 py-1.5 rounded-full bg-surface2 border border-border text-xs text-mute hover:text-white transition cursor-pointer">
+        ⬇ JSON
+      </button>
+      @if (seriesLoading()) { <span class="text-xs text-mute">Считаю…</span> }
+      @if (note()) { <span class="text-xs text-emerald-400">{{ note() }}</span> }
+      <span class="ml-auto text-[11px] text-mute">срез раз в 15 минут · {{ points().length }} {{ pointsWord(points().length) }}</span>
+    </div>
+
+    @if (points().length < 2) {
+      <div class="rounded-2xl bg-surface border border-border p-4 text-xs text-mute mb-4">
+        История только начинает копиться. Можно снять срез кнопкой выше
+        или подождать — «мозг» пишет его каждые 15 минут.
+      </div>
+    }
+
+    <div class="grid gap-4 lg:grid-cols-2">
+      <!-- Заказы -->
+      <div class="rounded-2xl bg-surface border border-border p-4">
+        <div class="flex items-baseline justify-between mb-2">
+          <div class="text-xs text-mute">Заказы по статусам</div>
+          <div class="text-[11px] text-mute">{{ rangeLabel() }}</div>
+        </div>
+        @if (lines().ready) {
+          <svg viewBox="0 0 300 80" preserveAspectRatio="none" class="w-full h-20" aria-hidden="true">
+            <path [attr.d]="lines().ready" fill="none" stroke="currentColor" class="text-emerald-400" stroke-width="2" vector-effect="non-scaling-stroke" />
+            <path [attr.d]="lines().active" fill="none" stroke="currentColor" class="text-sky-400" stroke-width="2" vector-effect="non-scaling-stroke" />
+            <path [attr.d]="lines().pending" fill="none" stroke="currentColor" class="text-amber-400" stroke-width="2" vector-effect="non-scaling-stroke" />
+            <path [attr.d]="lines().errors" fill="none" stroke="currentColor" class="text-rose-400" stroke-width="2" vector-effect="non-scaling-stroke" />
+          </svg>
+          <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+            <span class="text-emerald-400">готово {{ last()?.ready ?? 0 }}</span>
+            <span class="text-sky-400">качается {{ last()?.active ?? 0 }}</span>
+            <span class="text-amber-400">ждёт {{ last()?.pending ?? 0 }}</span>
+            <span class="text-rose-400">ошибки {{ last()?.errors ?? 0 }}</span>
+          </div>
+        } @else {
+          <div class="text-xs text-mute py-8">Пока мало данных для графика.</div>
+        }
+      </div>
+
+      <!-- Люди и каталог -->
+      <div class="rounded-2xl bg-surface border border-border p-4">
+        <div class="flex items-baseline justify-between mb-2">
+          <div class="text-xs text-mute">Пользователи и каталог</div>
+          <div class="text-[11px] text-mute">{{ rangeLabel() }}</div>
+        </div>
+        @if (lines().users) {
+          <svg viewBox="0 0 300 80" preserveAspectRatio="none" class="w-full h-10" aria-hidden="true">
+            <path [attr.d]="lines().users" fill="none" stroke="currentColor" class="text-neon-violet" stroke-width="2" vector-effect="non-scaling-stroke" />
+          </svg>
+          <svg viewBox="0 0 300 80" preserveAspectRatio="none" class="w-full h-10 mt-1" aria-hidden="true">
+            <path [attr.d]="lines().titles" fill="none" stroke="currentColor" class="text-cyan-400" stroke-width="2" vector-effect="non-scaling-stroke" />
+          </svg>
+          <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+            <span class="text-neon-violet">пользователей {{ last()?.users ?? 0 }}</span>
+            <span class="text-cyan-400">тайтлов {{ last()?.titles ?? 0 }}</span>
+            <span class="text-mute">+{{ last()?.newUsers ?? 0 }} / +{{ last()?.newTitles ?? 0 }} за 24 ч</span>
+          </div>
+        } @else {
+          <div class="text-xs text-mute py-8">Пока мало данных для графика.</div>
+        }
+      </div>
+
+      <!-- Диск -->
+      <div class="rounded-2xl bg-surface border border-border p-4">
+        <div class="flex items-baseline justify-between mb-2">
+          <div class="text-xs text-mute">Занятый объём</div>
+          <div class="text-[11px] text-mute">{{ bytes(last()?.bytes ?? 0) }}</div>
+        </div>
+        @if (lines().bytes) {
+          <svg viewBox="0 0 300 80" preserveAspectRatio="none" class="w-full h-20" aria-hidden="true">
+            <path [attr.d]="lines().bytes" fill="currentColor" stroke="none" class="text-cyan-400/20" />
+            <path [attr.d]="lines().bytesLine" fill="none" stroke="currentColor" class="text-cyan-400" stroke-width="2" vector-effect="non-scaling-stroke" />
+          </svg>
+        } @else {
+          <div class="text-xs text-mute py-8">Пока мало данных для графика.</div>
+        }
+      </div>
+
+      <!-- Очередь ffmpeg -->
+      <div class="rounded-2xl bg-surface border border-border p-4">
+        <div class="flex items-baseline justify-between mb-2">
+          <div class="text-xs text-mute">Очередь ffmpeg</div>
+          <div class="text-[11px] text-mute">в работе + в очереди</div>
+        </div>
+        @if (lines().jobs) {
+          <svg viewBox="0 0 300 80" preserveAspectRatio="none" class="w-full h-20" aria-hidden="true">
+            <path [attr.d]="lines().jobs" fill="none" stroke="currentColor" class="text-sky-400" stroke-width="2" vector-effect="non-scaling-stroke" />
+          </svg>
+          <div class="mt-2 text-[11px] text-mute">
+            сейчас {{ (last()?.jobsQueued ?? 0) + (last()?.jobsRunning ?? 0) }}
+          </div>
+        } @else {
+          <div class="text-xs text-mute py-8">Пока мало данных для графика.</div>
+        }
+      </div>
+    </div>
+
+    <p class="mt-3 text-[11px] text-mute">
+      Срез копится в nnir_core.stats_snapshots. «Скопировать для модели» кладёт в буфер markdown с таблицами
+      (текущие значения, Δ за период, активность и ряд) — вставьте его в чат, чтобы нейронка посмотрела тренды и узкие места.
+    </p>
+  </section>
 </main>

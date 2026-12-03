@@ -33,6 +33,7 @@ from typing import Any
 import snowballstemmer
 from fastapi import FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 import core_catalog as CAT
@@ -121,6 +122,12 @@ DISCOVER_MIN_YEAR = int(os.environ.get("NNIR_DISCOVER_MIN_YEAR", "1950") or 1950
 DISCOVER_HOUR = int(os.environ.get("NNIR_DISCOVER_HOUR", "3") or 3)
 DISCOVER_ENABLED = os.environ.get("NNIR_DISCOVER", "1").strip().lower() not in {"0", "off", "false", "no"}
 DISCOVER_START_DELAY = int(os.environ.get("NNIR_DISCOVER_START_DELAY", "0") or 0)
+
+# Срезы статистики: раз в N минут пишем счётчики в nnir_core.stats_snapshots,
+# из истории рисуются дашборды админки и собирается выгрузка для модели.
+STATS_ENABLED = os.environ.get("NNIR_STATS", "1").strip().lower() not in {"0", "off", "false", "no"}
+STATS_INTERVAL_MIN = max(1, int(os.environ.get("NNIR_STATS_INTERVAL_MIN", "15") or 15))
+STATS_RETENTION_DAYS = max(1, int(os.environ.get("NNIR_STATS_RETENTION_DAYS", "90") or 90))
 
 HEAVY_SIZE_BYTES = 50 * 1024**3  # 50 ГБ — такие заказы ждут одобрения админа
 
@@ -1813,6 +1820,12 @@ async def startup() -> None:
         _main_loop.create_task(_refresh_all_guarded())
     if DISCOVER_ENABLED:
         _main_loop.create_task(_nightly_discovery())
+    if STATS_ENABLED and core_db.available():
+        try:
+            await asyncio.wait_for(core_db.ensure_stats_schema(), timeout=10)
+        except Exception as exc:  # noqa: BLE001 — без таблицы просто не будет истории
+            log.warning("статистика: схему создать не удалось (%s)", exc)
+        _main_loop.create_task(_stats_collector())
     log.info("мозг запущен: data=%s redis=%s", os.environ.get("NNIR_DATA_URL"), bool(REDIS_URL))
 
 
@@ -2498,6 +2511,183 @@ async def admin_user_patch(user_id: str, request: Request) -> dict:
             await con.execute("DELETE FROM sessions WHERE user_id = $1", user_id)
     return {"user": _user_dto(row)}
 
+
+
+# ----------------------------- Статистика ----------------------------------- #
+#
+# Срезы пишет фоновая задача: раз в N минут считает COUNT(*) по core и
+# добавляет объём/очередь из data. Из истории рисуются графики админки, а
+# `export` отдаёт компактный JSON или markdown — его копируют в чат модели,
+# чтобы та посмотрела тренды и предложила, что делать с каталогом и очередью.
+
+_STATS_GAUGES = (
+    "users", "admins", "banned", "titles", "orders", "active", "pending",
+    "ready", "errors", "rejected", "favorites", "comments", "watch",
+    "bytes", "jobsQueued", "jobsRunning", "jobsErrors",
+    "newUsers", "newTitles", "newOrders",
+)
+_STATS_DELTAS = ("users", "titles", "orders", "ready", "favorites", "comments", "watch", "bytes")
+
+
+async def _stats_tick() -> dict:
+    """Один срез: счётчики core + объём и очередь из data, если она жива."""
+    extra: dict[str, Any] = {}
+    try:
+        extra = await asyncio.to_thread(DATA.stats)
+    except Exception as exc:  # noqa: BLE001 — срез важнее свежести диска
+        log.warning("статистика: data не отдала объём и очередь (%s)", exc)
+    point = await core_db.collect_snapshot(extra)
+    await core_db.prune_stats(STATS_RETENTION_DAYS)
+    return point
+
+
+async def _stats_collector() -> None:
+    await asyncio.sleep(5)  # не мешаем старту: сначала каталог и пул
+    while True:
+        try:
+            await _stats_tick()
+        except Exception as exc:  # noqa: BLE001 — база может быть недоступна
+            log.warning("статистика: срез не записан (%s)", exc)
+        await asyncio.sleep(STATS_INTERVAL_MIN * 60)
+
+
+def _stats_digest(range_name: str, points: list[dict]) -> dict:
+    """Срез для модели: текущие значения, изменение за период и сам ряд."""
+    first, last = points[0], points[-1]
+    current = {k: int(last.get(k) or 0) for k in _STATS_GAUGES}
+    delta = {k: int(last.get(k) or 0) - int(first.get(k) or 0) for k in _STATS_DELTAS}
+    return {
+        "generatedAt": now_iso(),
+        "range": range_name,
+        "points": len(points),
+        "from": first.get("t") or "",
+        "to": last.get("t") or "",
+        "units": {"bytes": "байты", "t": "UTC, ISO-8601"},
+        "current": current,
+        "delta": delta,
+        "activity24h": last.get("activity") or {},
+        "series": [
+            {
+                "t": p.get("t") or "",
+                "users": p.get("users", 0),
+                "titles": p.get("titles", 0),
+                "orders": p.get("orders", 0),
+                "ready": p.get("ready", 0),
+                "active": p.get("active", 0),
+                "pending": p.get("pending", 0),
+                "errors": p.get("errors", 0),
+                "bytes": p.get("bytes", 0),
+                "newUsers": p.get("newUsers", 0),
+                "newOrders": p.get("newOrders", 0),
+                "jobsQueued": p.get("jobsQueued", 0),
+            }
+            for p in points
+        ],
+        "hint": (
+            "Срез метрик сервиса NNIR: каталог, пользователи, заказы на скачивание, "
+            "очередь ffmpeg и занятый диск. Нужен для выводов о трендах и узких местах; "
+            "ряды уже агрегированы по корзинам, значения в current — на конец периода."
+        ),
+    }
+
+
+def _stats_markdown(digest: dict) -> str:
+    """Тот же срез таблицами — удобно вставить в чат модели без JSON."""
+    current = digest["current"]
+    delta = digest["delta"]
+    labels = {
+        "users": "Пользователи", "admins": "Админы", "banned": "Заблокированы",
+        "titles": "Тайтлы", "orders": "Заказы", "active": "Качается",
+        "pending": "Ждёт одобрения", "ready": "Готово", "errors": "Ошибки",
+        "rejected": "Отклонено", "favorites": "Лайки", "comments": "Комментарии",
+        "watch": "Прогресс просмотра", "bytes": "Занято, байт",
+        "jobsQueued": "ffmpeg в очереди", "jobsRunning": "ffmpeg в работе",
+        "jobsErrors": "ffmpeg ошибок", "newUsers": "Новых пользователей за 24 ч",
+        "newTitles": "Новых тайтлов за 24 ч", "newOrders": "Новых заказов за 24 ч",
+    }
+    lines = [
+        f"# NNIR — статистика за {digest['range']}",
+        "",
+        f"Снято: {digest['generatedAt']}; точек: {digest['points']}; "
+        f"период: {digest['from']} → {digest['to']}.",
+        "",
+        "## Сейчас",
+        "",
+        "| Метрика | Значение |",
+        "|---|---:|",
+    ]
+    for key in _STATS_GAUGES:
+        lines.append(f"| {labels.get(key, key)} | {current[key]:,} |".replace(",", " "))
+    lines += ["", "## Изменение за период", "", "| Метрика | Δ |", "|---|---:|"]
+    for key in _STATS_DELTAS:
+        change = delta[key]
+        lines.append(f"| {labels.get(key, key)} | {change:+d} |")
+    activity = digest.get("activity24h") or {}
+    if activity:
+        lines += ["", "## Активность за 24 ч", "", "| Событие | Кол-во |", "|---|---:|"]
+        for kind, count in activity.items():
+            lines.append(f"| {kind} | {count} |")
+    lines += [
+        "",
+        "## Ряд",
+        "",
+        "| Время | users | titles | orders | ready | active | pending | errors | bytes |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for p in digest["series"]:
+        lines.append(
+            f"| {p['t']} | {p['users']} | {p['titles']} | {p['orders']} | {p['ready']} "
+            f"| {p['active']} | {p['pending']} | {p['errors']} | {p['bytes']} |"
+        )
+    lines += ["", f"_{digest['hint']}_", ""]
+    return "\n".join(lines)
+
+
+@app.get("/api/admin/stats/history")
+async def admin_stats_history(
+    request: Request, range: str = Query("24h", pattern="^(24h|7d|30d)$")
+) -> dict:
+    """История срезов для графиков админки (по одной точке на корзину)."""
+    await admin_user(request)
+    if not core_db.available():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "База мозга не подключена")
+    name, bucket, points = await core_db.stats_history(range)
+    return {"range": name, "bucket": bucket, "points": points}
+
+
+@app.post("/api/admin/stats/snapshot")
+async def admin_stats_snapshot(request: Request) -> dict:
+    """Снять срез прямо сейчас — кнопка «Снять срез» в панели."""
+    await admin_user(request)
+    try:
+        point = await _stats_tick()
+    except Exception as exc:  # noqa: BLE001 — база/схема могут быть недоступны
+        log.warning("статистика: ручной срез не записан (%s)", exc)
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Не удалось снять срез")
+    return {"snapshot": point}
+
+
+@app.get("/api/admin/stats/export")
+async def admin_stats_export(
+    request: Request,
+    range: str = Query("7d", pattern="^(24h|7d|30d)$"),
+    format: str = Query("json", pattern="^(json|markdown)$"),
+):
+    """Выгрузка для модели: JSON или markdown. Если срезов ещё нет — снимаем."""
+    await admin_user(request)
+    if not core_db.available():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "База мозга не подключена")
+    name, _bucket, points = await core_db.stats_history(range)
+    if not points:
+        try:
+            points = [await _stats_tick()]
+        except Exception as exc:  # noqa: BLE001
+            log.warning("статистика: выгрузка без срезов (%s)", exc)
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Срезов статистики ещё нет")
+    digest = _stats_digest(name, points)
+    if format == "markdown":
+        return PlainTextResponse(_stats_markdown(digest), media_type="text/markdown; charset=utf-8")
+    return digest
 
 
 # ----------------------- Внутренний API для data ---------------------------- #

@@ -26,6 +26,40 @@ export interface AdminStats {
   jobsErrors: number;
 }
 
+/** Один срез истории (см. stats_snapshots в nnir_core). */
+export interface StatsPoint {
+  /** Время среза, UTC ISO-8601. */
+  t: string;
+  users: number;
+  admins: number;
+  banned: number;
+  titles: number;
+  favorites: number;
+  comments: number;
+  watch: number;
+  orders: number;
+  active: number;
+  pending: number;
+  ready: number;
+  errors: number;
+  rejected: number;
+  bytes: number;
+  jobsQueued: number;
+  jobsRunning: number;
+  jobsErrors: number;
+  newUsers: number;
+  newTitles: number;
+  newOrders: number;
+  activity?: Record<string, number>;
+}
+
+/** История срезов, агрегированная по корзинам (1h / 6h / 1d). */
+export interface StatsHistory {
+  range: string;
+  bucket: string;
+  points: StatsPoint[];
+}
+
 /** Строка списка пользователей в админке. */
 export interface AdminUser {
   id: string;
@@ -50,6 +84,38 @@ export class AdminService {
     return this.http
       .get<AdminStats>('/api/admin/stats')
       .pipe(apiErrors(), catchError(() => of(null)));
+  }
+
+  /** История срезов для графиков: 24 ч / 7 дней / 30 дней. */
+  history(range: string): Observable<StatsHistory | null> {
+    return this.http
+      .get<StatsHistory>('/api/admin/stats/history', { params: { range } })
+      .pipe(apiErrors(), catchError(() => of(null)));
+  }
+
+  /** Срез для модели в JSON (текстом, чтобы скачать/показать как есть). */
+  exportJson(range: string): Observable<string> {
+    return this.http.get('/api/admin/stats/export', {
+      params: { range, format: 'json' },
+      responseType: 'text',
+    });
+  }
+
+  /** Тот же срез таблицами — удобно вставить в чат. */
+  exportMarkdown(range: string): Observable<string> {
+    return this.http.get('/api/admin/stats/export', {
+      params: { range, format: 'markdown' },
+      responseType: 'text',
+    });
+  }
+
+  /** Снять срез прямо сейчас (не ждать пятнадцати минут). */
+  snapshot(): Observable<StatsPoint | null> {
+    return this.http.post<{ snapshot: StatsPoint }>('/api/admin/stats/snapshot', {}).pipe(
+      apiErrors(),
+      map((r) => r.snapshot ?? null),
+      catchError(() => of(null)),
+    );
   }
 
   users(q: string, onlyAdmins: boolean, onlyOrdered: boolean): Observable<AdminUser[]> {

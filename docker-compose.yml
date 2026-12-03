@@ -104,6 +104,10 @@ services:
       NNIR_DISCOVER_HOUR: "${NNIR_DISCOVER_HOUR:-3}"
       NNIR_DISCOVER_MAX: "${NNIR_DISCOVER_MAX:-60}"
       NNIR_DISCOVER_START_DELAY: "${NNIR_DISCOVER_START_DELAY:-0}"
+      # Срезы статистики: дашборды админки и выгрузка для модели.
+      NNIR_STATS: "${NNIR_STATS:-1}"
+      NNIR_STATS_INTERVAL_MIN: "${NNIR_STATS_INTERVAL_MIN:-15}"
+      NNIR_STATS_RETENTION_DAYS: "${NNIR_STATS_RETENTION_DAYS:-90}"
     depends_on:
       - data
       - redis
