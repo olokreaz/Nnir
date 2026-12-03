@@ -293,8 +293,36 @@
         Ищем раздачи на трекерах… (rutor · Pirate Bay · nyaa · EZTV)
       </div>
     }
+    @if (seasons().length > 1 && torrents() !== null) {
+      <div class="flex flex-wrap items-center gap-2 pb-1" role="group" aria-label="Фильтр по сезону">
+        <span class="text-[11px] uppercase tracking-wide text-mute">Сезон</span>
+        @if (selectedSeason() === null) {
+          <button aria-pressed="true"
+                  class="px-3 py-1 rounded-full bg-neon-rose/15 border border-neon-rose/50 text-[11px] font-bold text-neon-rose">Все</button>
+        } @else {
+          <button (click)="pickSeason(null)"
+                  class="px-3 py-1 rounded-full bg-surface2 border border-border text-[11px] font-bold text-mute hover:text-white transition cursor-pointer">Все</button>
+        }
+        @for (s of seasons(); track s) {
+          @if (selectedSeason() === s) {
+            <button aria-pressed="true"
+                    class="px-3 py-1 rounded-full bg-neon-rose/15 border border-neon-rose/50 text-[11px] font-bold text-neon-rose">S{{ s < 10 ? '0' + s : s }}</button>
+          } @else {
+            <button (click)="pickSeason(s)" [attr.aria-label]="s + ' сезон'"
+                    class="px-3 py-1 rounded-full bg-surface2 border border-border text-[11px] font-bold text-mute hover:text-white transition cursor-pointer">S{{ s < 10 ? '0' + s : s }}</button>
+          }
+        }
+      </div>
+    }
     @if (torrents() && torrents()!.length === 0 && !torrentsLoading()) {
-      <p class="text-sm text-mute py-2">Раздачи не нашлись — трекеры прикрылись или у фильма нет свежих копий.</p>
+      @if (selectedSeason()) {
+        <p class="text-sm text-mute py-2">
+          В {{ selectedSeason() }}-м сезоне раздач нет.
+          <button (click)="pickSeason(null)" class="underline hover:text-white transition cursor-pointer">Показать все сезоны</button>
+        </p>
+      } @else {
+        <p class="text-sm text-mute py-2">Раздачи не нашлись — трекеры прикрылись или у фильма нет свежих копий.</p>
+      }
     }
     @if (torrents() && torrents()!.length > 0) {
       @if (yearGap(); as gapYear) {

@@ -164,6 +164,11 @@ export class VideoPlayerComponent implements AfterViewInit {
               construct(target, args) {
                 const instance = Reflect.construct(target, args) as HlsLike;
                 owner.hlsInstance = instance;
+                // Отладочная ручка: из консоли видно, какая дорожка включена
+                // (audioTrack) и какие есть (audioTracks). SSR её не трогает.
+                if (typeof window !== 'undefined') {
+                  (window as unknown as Record<string, unknown>)['__nnirHls'] = instance;
+                }
                 owner.readAudio(0);
                 return instance;
               },

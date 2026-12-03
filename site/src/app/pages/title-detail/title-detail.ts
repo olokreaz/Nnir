@@ -57,6 +57,10 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   // переключатель виден всегда, список подгружается при клике.
   protected readonly torrents = signal<TorrentResult[] | null>(null);
   protected readonly torrentsLoading = signal(false);
+  /** Сезон-фильтр: null — все раздачи, иначе только с этим сезоном. */
+  protected readonly selectedSeason = signal<number | null>(null);
+  /** Все сезоны, которые встречались в раздачах (не пропадают при фильтре). */
+  protected readonly seasons = signal<number[]>([]);
 
   /**
    * Год тайтла, которого нет ни у одной раздачи (0 — всё в порядке).
@@ -64,9 +68,14 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
    * об этом честнее сказать, чем молча подсунуть чужой год.
    */
   protected readonly yearGap = computed(() => {
-    const year = this.title()?.year;
+    const t = this.title();
+    const year = t?.year;
     const list = this.torrents();
     if (!year || !list || list.length === 0) return 0;
+    // Год сверяем только у фильмов: у сериалов и аниме в тайтле год первого
+    // сезона, и предупреждение «нет ни одной с 2021» было бы враньём —
+    // у «Реинкорнации» раздачи честно помечены S01/S02/S03 с другими годами.
+    if (t?.category !== 'classic' && t?.category !== 'rus') return 0;
     return list.some((r) => r.yearMatch) ? 0 : year;
   });
   /** Заказ «Где скачать → Заказать»: id созданного заказа / флаг процесса. */
@@ -350,18 +359,43 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   /** Загрузка раздач с трекеров («Где скачать») — по нажатию, без блокировки. */
   loadTorrents(): void {
     if (this.torrents() !== null || this.torrentsLoading()) return;
+    this.fetchTorrents();
+  }
+
+  /** Выбрать сезон: список перезапрашивается с `&season=N`, null — все. */
+  protected pickSeason(season: number | null): void {
+    if (season === this.selectedSeason()) return;
+    this.selectedSeason.set(season);
+    this.torrents.set(null);
+    this.torrentsLoading.set(false);
+    this.fetchTorrents();
+  }
+
+  private fetchTorrents(): void {
     this.torrentsLoading.set(true);
+    const season = this.selectedSeason();
+    const suffix = season ? `&season=${season}` : '';
     this.subs.add(
-      this.http.get<TorrentResult[]>(`/api/torrents?title_id=${encodeURIComponent(this.id)}`).subscribe({
-        next: (list) => {
-          this.torrents.set(list);
-          this.torrentsLoading.set(false);
-        },
-        error: () => {
-          this.torrents.set([]);
-          this.torrentsLoading.set(false);
-        },
-      }),
+      this.http
+        .get<TorrentResult[]>(`/api/torrents?title_id=${encodeURIComponent(this.id)}${suffix}`)
+        .subscribe({
+          next: (list) => {
+            this.torrents.set(list);
+            this.torrentsLoading.set(false);
+            const merged = new Set(this.seasons());
+            for (const t of list) {
+              for (const m of (t.seasonLabel ?? '').matchAll(/S(\d{1,2})/g)) {
+                const n = Number(m[1]);
+                if (n > 0) merged.add(n);
+              }
+            }
+            this.seasons.set([...merged].sort((a, b) => a - b));
+          },
+          error: () => {
+            this.torrents.set([]);
+            this.torrentsLoading.set(false);
+          },
+        }),
     );
   }
 

@@ -1481,6 +1481,21 @@ def _title_season(ext_title: dict | None) -> int | None:
     return 1
 
 
+def _filter_torrents_by_season(items: list[dict], season: int) -> list[dict]:
+    """Оставить раздачи, где выбранный сезон есть (или сезон не указан вовсе).
+
+    Пак «S01-S03» подходит под любой из своих сезонов, «2 сезон» — только под
+    второй; раздача без маркера может содержать что угодно, поэтому остаётся,
+    но с seasonMatch=false и уходит ниже в сортировке.
+    """
+    kept: list[dict] = []
+    for t in items:
+        seasons = _torrent_season(t.get("title") or "")
+        if seasons is None or season in seasons:
+            t["seasonMatch"] = bool(seasons and season in seasons)
+            kept.append(t)
+    return kept
+
 
 def _rank_torrents(items: list[dict], want_season: int | None,
                    want_year: int | None = None) -> list[dict]:
@@ -1591,7 +1606,7 @@ async def _torrents_live(query: str, anime: bool = False, imdb_id: str = "") -> 
 
 
 @app.get("/api/torrents")
-async def torrents(q: str = "", title_id: str = "") -> list[dict]:
+async def torrents(q: str = "", title_id: str = "", season: int = 0) -> list[dict]:
     query = q.strip()
     imdb_id = _title_imdb_id(title_id) if title_id else ""
     is_anime = False
@@ -1612,7 +1627,14 @@ async def torrents(q: str = "", title_id: str = "") -> list[dict]:
                     want_year = int(row.get("year") or 0) or None
                     alt_query = await _original_title(row)
     items = await _torrents_search(query, is_anime, imdb_id, want_year, alt_query)
-    want_season = _title_season_raw(title_id) if title_id.startswith("shi") else None
+    # Сезон может выбрать пользователь (чипы S01/S02 на странице тайтла) —
+    # тогда он главнее сезона из внешнего тайтла и жёстко режет выдачу.
+    user_season = season if 1 <= season <= 99 else None
+    want_season = user_season or (
+        _title_season_raw(title_id) if title_id.startswith("shi") else None
+    )
+    if user_season:
+        items = _filter_torrents_by_season(items, user_season)
     return _rank_torrents(items, want_season, want_year)
 
 
