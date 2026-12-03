@@ -2824,8 +2824,28 @@ async def admin_stats_export(
     return digest
 
 
+@app.post("/api/admin/cache/purge")
+async def admin_cache_purge(request: Request) -> dict:
+    """Сбросить кеши Redis: списки раздач и результаты поиска.
+
+    Нужно, когда трекеры отдали мусор и он осел в кеше на 20 минут, или после
+    смены правил поиска. Админский путь: чужим — 404, как и вся админка.
+    """
+    await admin_user(request)
+    r = get_redis()
+    if r is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Redis не настроен")
+    deleted = {"torrents": 0, "search": 0}
+    for name, pattern in (("torrents", "nnir:torrents:*"), ("search", "nnir:search:*")):
+        try:
+            async for key in r.scan_iter(match=pattern, count=200):
+                deleted[name] += int(await r.delete(key) or 0)
+        except Exception as exc:  # noqa: BLE001 — Redis мог упасть
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Redis не ответил: {exc}")
+    return {"deleted": deleted}
+
+
 # ----------------------- Внутренний API для data ---------------------------- #
-#
 # Сессии принадлежат мозгу; data спрашивает их отсюда, чтобы не держать
 # собственное соединение с nnir_core ради проверки прав на стриминг.
 
