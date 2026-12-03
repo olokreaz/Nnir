@@ -46,6 +46,9 @@ export interface TorrentResult {
   url: string;
   /** Какие сезоны заявляет раздача (S01, S01-S05…) — для бейджа в списке. */
   seasonLabel?: string;
+  /** Год из имени раздачи (0 — не указан) и совпал ли он с годом тайтла. */
+  year?: number;
+  yearMatch?: boolean;
 }
 
 export type Category = Title['category'];

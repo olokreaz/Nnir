@@ -1318,6 +1318,73 @@ _ROMAN_NUM = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7,
               "VIII": 8, "IX": 9, "X": 10}
 
 
+def _torrent_year(name: str) -> int | None:
+    """Год выпуска, заявленный в имени раздачи: «(1990)», «1990», «2019-2021».
+
+    Берём первое правдоподобное четырёхзначное число 1888..next_year. Годы в
+    скобках у rutor — основной маркер: по нему отличаем «Красотку» 1990 от
+    ремейка. Разрешение (1080p/2160p) под шаблон не попадает, а номера
+    сезонов короче четырёх цифр.
+    """
+    if not name:
+        return None
+    this_year = datetime.now(timezone.utc).year
+    for m in re.finditer(r"(?<!\d)(18\d{2}|19\d{2}|20\d{2})(?!\d)", name):
+        year = int(m.group(1))
+        if 1888 <= year <= this_year + 2:
+            return year
+    return None
+
+
+def _annotate_years(items: list[dict], want_year: int | None) -> None:
+    """Проставить раздаче year и yearMatch — для сортировки и бейджа в UI."""
+    for t in items:
+        year = t.get("year")
+        if not isinstance(year, int):
+            year = _torrent_year(t.get("title") or "") or 0
+            t["year"] = year
+        t["yearMatch"] = bool(want_year and year == want_year)
+
+
+def _merge_torrents(base: list[dict], extra: list[dict]) -> list[dict]:
+    """Склеить два поиска без дублей по magnet (год-запрос даёт пересечения)."""
+    seen = {t.get("magnet") for t in base if t.get("magnet")}
+    merged = list(base)
+    for t in extra:
+        magnet = t.get("magnet")
+        if magnet and magnet not in seen:
+            seen.add(magnet)
+            merged.append(t)
+    return merged
+
+
+async def _torrents_search(
+    query: str, anime: bool = False, imdb_id: str = "", want_year: int | None = None
+) -> list[dict]:
+    """Поиск раздач с учётом года: обычный запрос, а если ни одна раздача не
+    помечена нужным годом — второй запрос «название год».
+
+    Без второго прохода «Красотка» (1990) тонула в ремейках и одноимённых
+    фильмах: трекер отдаёт восемь лучших по сидам, и года 1990 там не было.
+    """
+    items = await _torrents_cached(query, anime, imdb_id)
+    if not items:
+        items = await _torrents_live(query, anime, imdb_id)
+    if not want_year:
+        return items
+    _annotate_years(items, want_year)
+    if any(t.get("yearMatch") for t in items):
+        return items
+    alt_query = f"{query} {want_year}".strip()
+    extra = await _torrents_cached(alt_query, anime, imdb_id)
+    if not extra:
+        extra = await _torrents_live(alt_query, anime, imdb_id)
+    if extra:
+        _annotate_years(extra, want_year)
+        items = _merge_torrents(items, extra)
+    return items
+
+
 def _title_season(ext_title: dict | None) -> int | None:
     """Сезон тайтла из Shikimori-имени (external title). «Season 2 Part 2» → 2,
     «Mushoku Tensei III» → 3; без маркера (первый сезон) → 1."""
@@ -1342,9 +1409,23 @@ def _title_season(ext_title: dict | None) -> int | None:
 
 
 
-def _rank_torrents(items: list[dict], want_season: int | None) -> list[dict]:
-    """Сортировка раздач по сезону тайтла: подходящие (и без указания сезона)
-    выше, чужие сезоны ниже. Дополняет каждую раздачу сезоном-меткой seasonLabel."""
+def _rank_torrents(items: list[dict], want_season: int | None,
+                   want_year: int | None = None) -> list[dict]:
+    """Сортировка раздач: сначала совпавший год, потом сезон, потом сиды.
+
+    Год важнее сезона: «Красотка» (1990) и её ремейк/одноимённые фильмы
+    приходят с одинаковым названием, и без года вверх лезла чужая картина.
+    Раздача без года в имени считается «может быть» (ранг 1), с другим
+    явным годом — вниз (ранг 2), но не скрывается.
+    """
+    def year_key(t: dict) -> int:
+        if not want_year:
+            return 0
+        year = t.get("year") or 0
+        if year == want_year:
+            return 0
+        return 1 if year == 0 else 2
+
     def season_key(t: dict) -> tuple:
         st = _torrent_season(t.get("title") or "")
         if want_season is None:
@@ -1354,7 +1435,7 @@ def _rank_torrents(items: list[dict], want_season: int | None) -> list[dict]:
         if want_season in st:
             return (0, -(t.get("seeds") or 0))          # сам тайтл-сезон — вперёд
         return (3, -(t.get("seeds") or 0))              # чужой сезон — вниз
-    ranked = sorted(items, key=season_key)
+    ranked = sorted(items, key=lambda t: (year_key(t), season_key(t)))
     # Подпись сезона для UI (пользователь видит, что выбирает).
     for t in ranked:
         st = _torrent_season(t.get("title") or "")
@@ -1441,6 +1522,7 @@ async def torrents(q: str = "", title_id: str = "") -> list[dict]:
     query = q.strip()
     imdb_id = _title_imdb_id(title_id) if title_id else ""
     is_anime = False
+    want_year: int | None = None
     if not query and title_id:
         if title_id.startswith("shi"):
             query, is_anime = tracker_query_for_title(title_id)
@@ -1448,12 +1530,15 @@ async def torrents(q: str = "", title_id: str = "") -> list[dict]:
             row = await CAT.title_row(title_id)
             if row:
                 query = (row.get("title") or "").strip()
-                is_anime = (row.get("category") or "") == "anime"
-    items = await _torrents_cached(query, is_anime, imdb_id)
-    if not items and query.strip():
-        items = await _torrents_live(query, is_anime, imdb_id)
+                category = row.get("category") or ""
+                is_anime = category == "anime"
+                # Год — только для фильмов (classic/rus): у сериалов в тайтле
+                # год первого сезона, и пак последнего сезона считался бы «чужим».
+                if category in {"classic", "rus"}:
+                    want_year = int(row.get("year") or 0) or None
+    items = await _torrents_search(query, is_anime, imdb_id, want_year)
     want_season = _title_season_raw(title_id) if title_id.startswith("shi") else None
-    return _rank_torrents(items, want_season)
+    return _rank_torrents(items, want_season, want_year)
 
 
 class TorrentPeekIn(BaseModel):
@@ -1527,14 +1612,15 @@ async def order_torrent(body: OrderIn, request: Request) -> dict:
 
     imdb_id = _title_imdb_id(title_id)
     track_q, is_anime = tracker_query_for_title(title_id, run_title)
-    items = await _torrents_cached(track_q, is_anime, imdb_id)
-    if not items:
-        items = await _torrents_live(track_q, is_anime, imdb_id)
+    want_year: int | None = None
+    if row is not None and (row.get("category") or "") in {"classic", "rus"}:
+        want_year = int(row.get("year") or 0) or None
+    items = await _torrents_search(track_q, is_anime, imdb_id, want_year)
     if not items:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Нет раздач на трекерах — заказ не создан.")
 
     want_season = _title_season_raw(title_id) if title_id.startswith("shi") else None
-    items = _rank_torrents(items, want_season)
+    items = _rank_torrents(items, want_season, want_year)
 
     chosen = body.magnet.strip()
     if chosen:
@@ -1556,7 +1642,17 @@ async def order_torrent(body: OrderIn, request: Request) -> dict:
             st = _torrent_season(t.get("title") or "")
             return st is None or want_season in st
 
-        ok_items = [t for t in items if _season_ok(t)] or items
+        def _year_ok(t: dict) -> bool:
+            if want_year is None:
+                return True
+            year = t.get("year") or 0
+            return year in (0, want_year)  # 0 — год не указан, может быть тот самый
+
+        ok_items = [t for t in items if _season_ok(t) and _year_ok(t)]
+        if not ok_items:
+            # Год известен, но раздач с ним нет — не отказываем в заказе,
+            # а берём лучшую из остальных (пользователь видит год в списке).
+            ok_items = [t for t in items if _year_ok(t)] or items
         best = max(ok_items, key=lambda t: t.get("seeds", 0))
         force_pending = (not user.get("isAdmin")) and (best.get("sizeBytes") or 0) >= HEAVY_SIZE_BYTES
 

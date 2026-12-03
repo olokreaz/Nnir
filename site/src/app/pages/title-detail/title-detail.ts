@@ -1,4 +1,4 @@
-import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
@@ -57,6 +57,18 @@ export class TitleDetailComponent implements OnInit, OnDestroy {
   // переключатель виден всегда, список подгружается при клике.
   protected readonly torrents = signal<TorrentResult[] | null>(null);
   protected readonly torrentsLoading = signal(false);
+
+  /**
+   * Год тайтла, которого нет ни у одной раздачи (0 — всё в порядке).
+   * У «Красотки» 1990 в списке бывают только ремейки/одноимённые фильмы —
+   * об этом честнее сказать, чем молча подсунуть чужой год.
+   */
+  protected readonly yearGap = computed(() => {
+    const year = this.title()?.year;
+    const list = this.torrents();
+    if (!year || !list || list.length === 0) return 0;
+    return list.some((r) => r.yearMatch) ? 0 : year;
+  });
   /** Заказ «Где скачать → Заказать»: id созданного заказа / флаг процесса. */
   protected readonly ordering = signal(false);
   protected readonly myOrder = signal<Order | null>(null);

@@ -297,6 +297,12 @@
       <p class="text-sm text-mute py-2">Раздачи не нашлись — трекеры прикрылись или у фильма нет свежих копий.</p>
     }
     @if (torrents() && torrents()!.length > 0) {
+      @if (yearGap(); as gapYear) {
+        <p class="text-[11px] text-amber-400/90 pb-2">
+          Среди раздач нет ни одной с {{ gapYear }} годом — ниже есть другие годы.
+          Проверьте год в названии перед заказом.
+        </p>
+      }
       <div class="space-y-2">
         @for (r of torrents(); track r.magnet) {
           <div class="group flex flex-wrap sm:flex-nowrap items-center gap-x-4 gap-y-2 rounded-2xl bg-surface border border-border hover:border-neon-rose/50 p-4 transition">
@@ -308,6 +314,15 @@
               @if (r.seasonLabel) {
                 <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-surface2 border border-border text-neon-violet"
                       title="Сезоны в этой раздаче">{{ r.seasonLabel }}</span>
+              }
+              @if (r.year) {
+                @if (r.yearMatch) {
+                  <span class="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-emerald-500/15 text-emerald-400 border-emerald-500/40"
+                        title="Год совпадает с тайтлом">{{ r.year }}</span>
+                } @else {
+                  <span class="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-surface2 text-mute border-border"
+                        title="Другой год — проверьте перед заказом">{{ r.year }}</span>
+                }
               }
               <span class="text-mute">💾 {{ fmtSize(r) }}</span>
               <span class="text-mute">⬇ {{ r.seeds }}</span>
