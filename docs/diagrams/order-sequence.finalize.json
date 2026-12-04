@@ -1,0 +1,383 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "skipped",
+  "type": "sequence",
+  "quality": "showcase",
+  "startedAt": "2026-12-04T00:22:02.362Z",
+  "specification": {
+    "path": "/home/olokreaz/develop/git/student/.archify/sequence-nnir-order-20261204-031933/candidate.json",
+    "sha256": "70097c7caaf9c3f9750ac93c909e85199f6a78d5727ab51dfa15a62f7e716057",
+    "bytes": 9325
+  },
+  "artifact": {
+    "path": "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.html",
+    "sha256": "cb3e28abbf7365fd94d21c893ff6fca7f0aacb35edcf15e9bce40823ddda5b1a",
+    "bytes": 974520
+  },
+  "stages": {
+    "validate": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": null,
+      "execution": "embedded-in-deliver",
+      "command": [
+        "/usr/bin/node",
+        "/home/olokreaz/.hermes/skills/creative/archify/bin/archify.mjs",
+        "deliver",
+        "sequence",
+        "/home/olokreaz/develop/git/student/.archify/sequence-nnir-order-20261204-031933/candidate.json",
+        "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.html",
+        "--quality",
+        "showcase",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": true,
+        "command": "validate",
+        "specification": {
+          "sha256": "70097c7caaf9c3f9750ac93c909e85199f6a78d5727ab51dfa15a62f7e716057",
+          "bytes": 9325
+        },
+        "validation": {
+          "checksPassed": 9,
+          "checkCount": 9,
+          "compositionProfile": "showcase",
+          "compositionStatus": "pass",
+          "errors": 0,
+          "warnings": 0
+        }
+      }
+    },
+    "deliver": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": 846,
+      "command": [
+        "/usr/bin/node",
+        "/home/olokreaz/.hermes/skills/creative/archify/bin/archify.mjs",
+        "deliver",
+        "sequence",
+        "/home/olokreaz/develop/git/student/.archify/sequence-nnir-order-20261204-031933/candidate.json",
+        "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.html",
+        "--quality",
+        "showcase",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "receiptId": "6b1d7bd7-4153-42dd-89cf-974256fc2ac2",
+        "ok": true,
+        "command": "deliver",
+        "type": "sequence",
+        "input": "/home/olokreaz/develop/git/student/.archify/sequence-nnir-order-20261204-031933/candidate.json",
+        "output": "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.html",
+        "specification": {
+          "sha256": "70097c7caaf9c3f9750ac93c909e85199f6a78d5727ab51dfa15a62f7e716057",
+          "bytes": 9325
+        },
+        "artifact": {
+          "sha256": "cb3e28abbf7365fd94d21c893ff6fca7f0aacb35edcf15e9bce40823ddda5b1a",
+          "bytes": 974520
+        },
+        "validation": {
+          "checksPassed": 9,
+          "checkCount": 9,
+          "compositionProfile": "showcase",
+          "compositionStatus": "pass",
+          "errors": 0,
+          "warnings": 0
+        },
+        "updateNotice": {
+          "embedded": true,
+          "installedVersion": "3.3.2",
+          "availableVersion": "3.3.4"
+        },
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      }
+    },
+    "check": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": 335,
+      "command": [
+        "/usr/bin/node",
+        "/home/olokreaz/.hermes/skills/creative/archify/bin/archify.mjs",
+        "check",
+        "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.html",
+        "--require-provenance"
+      ],
+      "receipt": {
+        "ok": true,
+        "file": "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.html",
+        "artifact": {
+          "sha256": "cb3e28abbf7365fd94d21c893ff6fca7f0aacb35edcf15e9bce40823ddda5b1a",
+          "bytes": 974520
+        },
+        "checks": [
+          {
+            "name": "single_svg",
+            "ok": true,
+            "details": [
+              "found 1 <svg> block(s)"
+            ]
+          },
+          {
+            "name": "finite_svg",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "orthogonal_arrows",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "label_route_clearance",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "relationship_crossings",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "relationship_corridors",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "container_border_runs",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "route_rhythm",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "legend_clearance",
+            "ok": true,
+            "details": []
+          }
+        ],
+        "composition": {
+          "schemaVersion": 1,
+          "profile": "showcase",
+          "status": "pass",
+          "summary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "metrics": {
+            "properCrossings": 0,
+            "resolvedCrossovers": 0,
+            "ambiguousCorridors": 0,
+            "arrowheadCollisions": 0,
+            "containerBorderRuns": 0,
+            "labelRouteClearanceIssues": 0,
+            "labelCanvasOverflowIssues": 0,
+            "minLabelRouteClearance": 26,
+            "desktopReadabilityIssues": 0,
+            "viewportHeightIssues": 0,
+            "minProjectedNodeTextPx": 7,
+            "maxBends": 0,
+            "routesOverSuggestedBends": 0,
+            "maxStretch": 1,
+            "routesOverSuggestedStretch": 0,
+            "minSegmentPx": 107.3,
+            "minInteriorSegmentPx": null,
+            "shortSegmentCount": 0,
+            "shortEndpointSegmentCount": 0,
+            "shortInteriorSegmentCount": 0,
+            "microSegmentCount": 0
+          },
+          "suggestedLimits": {
+            "bendsPerRelationship": 2,
+            "stretch": 1.35,
+            "segmentPx": 16,
+            "microSegmentPx": 8
+          },
+          "routeReview": {
+            "crossings": [],
+            "detours": []
+          },
+          "leadingSpace": {
+            "measured": false,
+            "reviewSuggested": false
+          },
+          "sequenceColumnSpace": {
+            "measured": true,
+            "columnFit": "spread",
+            "participantCount": 7,
+            "occupiedRight": 880,
+            "viewBoxLeft": 0,
+            "canvasWidth": 920,
+            "emptyRightPx": 40,
+            "emptyRightRatio": 0.043,
+            "typicalParticipantWidth": 90,
+            "reviewSuggested": false
+          },
+          "desktopReadability": {
+            "budgetBasis": "legacy-930",
+            "readerContract": "declared-wide-v1",
+            "availableDiagramWidth": 930,
+            "actualBudgetPx": 930,
+            "limit": "legacy",
+            "requestedTargetPx": null,
+            "requestedTargetMet": null,
+            "hardFloorPx": 6,
+            "hardFloorMet": true,
+            "minimumOwner": {
+              "kind": "node",
+              "id": "browser"
+            },
+            "minimumSourceTextPx": 7,
+            "minimumProjectedTextPx": 7,
+            "semanticTextCount": 36
+          },
+          "issues": []
+        },
+        "provenance": "current",
+        "deliveryReceiptId": "6b1d7bd7-4153-42dd-89cf-974256fc2ac2"
+      }
+    },
+    "browser-check": {
+      "status": "skipped",
+      "exitCode": 2,
+      "durationMs": 51,
+      "command": [
+        "/usr/bin/node",
+        "/home/olokreaz/.hermes/skills/creative/archify/bin/archify.mjs",
+        "browser-check",
+        "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.html",
+        "--json",
+        "--require-provenance"
+      ],
+      "execution": "in-process",
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "browser-check",
+        "evidenceKind": "automated-browser",
+        "status": "skipped",
+        "visualReview": "not-requested",
+        "provenance": "current",
+        "deliveryReceiptId": "6b1d7bd7-4153-42dd-89cf-974256fc2ac2",
+        "artifact": {
+          "path": "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.html",
+          "sha256": "cb3e28abbf7365fd94d21c893ff6fca7f0aacb35edcf15e9bce40823ddda5b1a",
+          "bytes": 974520
+        },
+        "state": {
+          "detail": "read",
+          "motion": "still"
+        },
+        "chrome": {
+          "status": "unavailable",
+          "executable": null
+        },
+        "diagnostics": [
+          {
+            "code": "viewer/chrome-unavailable",
+            "severity": "warning",
+            "message": "No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path.",
+            "subject": {
+              "artifact": "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.html"
+            },
+            "evidence": {
+              "executable": null
+            },
+            "supportedFixes": [
+              "set ARCHIFY_CHROME to a Chrome/Chromium executable (or Microsoft Edge) and rerun browser-check"
+            ]
+          }
+        ],
+        "containment": {
+          "status": "skipped",
+          "policy": "fit-or-reader-declared-readable-vertical-scroll",
+          "viewports": []
+        },
+        "themeStates": {
+          "status": "skipped",
+          "viewports": []
+        },
+        "readability": {
+          "status": "skipped",
+          "minimumProjectedNodeTextPx": 6,
+          "viewports": []
+        },
+        "viewerChrome": {
+          "status": "skipped",
+          "viewports": []
+        },
+        "captures": {
+          "status": "not-requested",
+          "screenshots": [],
+          "contactSheet": null
+        },
+        "sidecars": {
+          "receipt": "order-sequence.browser-check.json",
+          "files": []
+        },
+        "error": "No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path."
+      }
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "viewer/chrome-unavailable",
+      "severity": "warning",
+      "message": "No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path.",
+      "subject": {
+        "artifact": "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.html"
+      },
+      "evidence": {
+        "executable": null
+      },
+      "supportedFixes": [
+        "set ARCHIFY_CHROME to a Chrome/Chromium executable (or Microsoft Edge) and rerun browser-check"
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.finalize.json",
+    "summaryReceipt": "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.finalize-summary.json",
+    "browserCheckReceipt": "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.browser-check.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "browser-check",
+  "finishedAt": "2026-12-04T00:22:03.902Z",
+  "durationMs": 1540,
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.3.2",
+    "availableVersion": "3.3.4",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.4",
+    "severity": "normal",
+    "summary": "Defaults Explainer to lightweight offer mode with opt-in proactive and opt-out on-demand, and links contributor card replies to archify.si.",
+    "checkedAt": "2026-12-03T10:35:56.435Z",
+    "source": "cache",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.3.2 → 3.3.4. A previous check at 2026-12-03T10:35:56.435Z found a newer release. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.4. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:5fe3dc8ea44ba520fb85bdd7ab7f0ceff6ee8c8957eef91d6540dc947d8c5f99"
+  }
+}

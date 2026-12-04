@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "skipped",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/home/olokreaz/develop/git/student/.archify/architecture-nnir-20261204-031903/candidate.json",
+    "sha256": "41f6188693f6ca0ce8b231690a30681708693c5d6bb9ecd9671c9afcf880671c",
+    "bytes": 6568
+  },
+  "artifact": {
+    "path": "/home/olokreaz/develop/git/student/it/docs/diagrams/architecture-overview.html",
+    "sha256": "e564118c64125e17e45f2347c4b0014146d0c8a0c4d7853e38aa57a7b631bfa7",
+    "bytes": 982302
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "skipped"
+  },
+  "failedStage": "browser-check",
+  "diagnostics": [
+    {
+      "code": "viewer/chrome-unavailable",
+      "severity": "warning",
+      "message": "No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path.",
+      "subject": {
+        "artifact": "/home/olokreaz/develop/git/student/it/docs/diagrams/architecture-overview.html"
+      },
+      "evidence": {
+        "executable": null
+      },
+      "supportedFixes": [
+        "set ARCHIFY_CHROME to a Chrome/Chromium executable (or Microsoft Edge) and rerun browser-check"
+      ]
+    }
+  ],
+  "diagnosticSummary": {
+    "total": 1,
+    "shown": 1,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/olokreaz/develop/git/student/it/docs/diagrams/architecture-overview.finalize.json",
+    "summaryReceipt": "/home/olokreaz/develop/git/student/it/docs/diagrams/architecture-overview.finalize-summary.json",
+    "browserCheckReceipt": "/home/olokreaz/develop/git/student/it/docs/diagrams/architecture-overview.browser-check.json"
+  },
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.3.2",
+    "availableVersion": "3.3.4",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.4",
+    "severity": "normal",
+    "summary": "Defaults Explainer to lightweight offer mode with opt-in proactive and opt-out on-demand, and links contributor card replies to archify.si.",
+    "checkedAt": "2026-12-03T10:35:56.435Z",
+    "source": "cache",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.3.2 → 3.3.4. A previous check at 2026-12-03T10:35:56.435Z found a newer release. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.4. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:5fe3dc8ea44ba520fb85bdd7ab7f0ceff6ee8c8957eef91d6540dc947d8c5f99"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 30743,
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  }
+}

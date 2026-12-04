@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "77533613-d1a9-4e78-94f8-0087b1827261",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/home/olokreaz/develop/git/student/.archify/architecture-nnir-20261204-031903/candidate.json",
+  "output": "/home/olokreaz/develop/git/student/it/docs/diagrams/architecture-overview.html",
+  "specification": {
+    "sha256": "8b1217797cce09776f597aa6e93b1569b6cf014dfecca3ffc30c925a94349963",
+    "bytes": 6541
+  },
+  "artifact": {
+    "sha256": "7842e04bbefe058379e988d960abefd236927f9ce3836f544eb6cf5056a73df8",
+    "bytes": 982297
+  }
+}

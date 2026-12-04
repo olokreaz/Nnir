@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "lifecycle",
+  "quality": "showcase",
+  "specification": {
+    "path": "/home/olokreaz/develop/git/student/.archify/lifecycle-download-lifecycle-20261204/candidate.json",
+    "sha256": "2b0865cf3fc5725ae3def3041bc45ed1ed9c292db92a7dacab46b3cd8ecb7485",
+    "bytes": 10118
+  },
+  "artifact": {
+    "path": "/home/olokreaz/develop/git/student/it/docs/diagrams/download-lifecycle.html",
+    "sha256": "e2a35af0bb522d43a80a75128005fefe4d8d1810978cb503adb99b79100c0bc5",
+    "bytes": 974987
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/olokreaz/develop/git/student/it/docs/diagrams/download-lifecycle.finalize.json",
+    "summaryReceipt": "/home/olokreaz/develop/git/student/it/docs/diagrams/download-lifecycle.finalize-summary.json",
+    "browserCheckReceipt": "/home/olokreaz/develop/git/student/it/docs/diagrams/download-lifecycle.browser-check.json"
+  },
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.3.2",
+    "availableVersion": "3.3.4",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.4",
+    "severity": "normal",
+    "summary": "Defaults Explainer to lightweight offer mode with opt-in proactive and opt-out on-demand, and links contributor card replies to archify.si.",
+    "checkedAt": "2026-12-03T10:35:56.435Z",
+    "source": "cache",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.3.2 → 3.3.4. A previous check at 2026-12-03T10:35:56.435Z found a newer release. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.4. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:5fe3dc8ea44ba520fb85bdd7ab7f0ceff6ee8c8957eef91d6540dc947d8c5f99"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 5410,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

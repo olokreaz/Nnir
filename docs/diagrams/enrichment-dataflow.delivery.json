@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "189a9022-9ac3-4222-a912-c75f8d9a683b",
+  "status": "current",
+  "command": "deliver",
+  "type": "dataflow",
+  "input": "/home/olokreaz/develop/git/student/.archify/dataflow-enrichment-20261204-032125/candidate.json",
+  "output": "/home/olokreaz/develop/git/student/it/docs/diagrams/enrichment-dataflow.html",
+  "specification": {
+    "sha256": "b060cca1d64ee5b91f17627706ff48a1fde058e596bd4424c8d7e11eb205516c",
+    "bytes": 10079
+  },
+  "artifact": {
+    "sha256": "1abe7b83f8af47939f061e970dc058cec605b244742c43d698b0ed9af96967fb",
+    "bytes": 992513
+  }
+}

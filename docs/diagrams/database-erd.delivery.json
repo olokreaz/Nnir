@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "80f1e5bf-50bd-44eb-87fd-a1ee6e005536",
+  "status": "current",
+  "command": "deliver",
+  "type": "erd",
+  "input": "/home/olokreaz/develop/git/student/.archify/erd-nnir-20261204/candidate.json",
+  "output": "/home/olokreaz/develop/git/student/it/docs/diagrams/database-erd.html",
+  "specification": {
+    "sha256": "4a67fac12a1ea575d4dfa35821e3ce0a588db6772373323a410c54ebf7029af9",
+    "bytes": 24875
+  },
+  "artifact": {
+    "sha256": "2cf1aaa31d4304db6a09a0e0bef60021abfe6a98222285449d5c010b8bcdd08c",
+    "bytes": 1078282
+  }
+}

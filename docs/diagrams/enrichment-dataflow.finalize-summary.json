@@ -1,0 +1,270 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "dataflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/home/olokreaz/develop/git/student/.archify/dataflow-enrichment-20261204-032125/candidate.json",
+    "sha256": "b060cca1d64ee5b91f17627706ff48a1fde058e596bd4424c8d7e11eb205516c",
+    "bytes": 10079
+  },
+  "artifact": {
+    "path": "/home/olokreaz/develop/git/student/it/docs/diagrams/enrichment-dataflow.html",
+    "sha256": "1abe7b83f8af47939f061e970dc058cec605b244742c43d698b0ed9af96967fb",
+    "bytes": 992513
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/olokreaz/develop/git/student/it/docs/diagrams/enrichment-dataflow.finalize.json",
+    "summaryReceipt": "/home/olokreaz/develop/git/student/it/docs/diagrams/enrichment-dataflow.finalize-summary.json",
+    "browserCheckReceipt": "/home/olokreaz/develop/git/student/it/docs/diagrams/enrichment-dataflow.browser-check.json"
+  },
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.3.2",
+    "availableVersion": "3.3.4",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.4",
+    "severity": "normal",
+    "summary": "Defaults Explainer to lightweight offer mode with opt-in proactive and opt-out on-demand, and links contributor card replies to archify.si.",
+    "checkedAt": "2026-12-03T10:35:56.435Z",
+    "source": "cache",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.3.2 → 3.3.4. A previous check at 2026-12-03T10:35:56.435Z found a newer release. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.4. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:5fe3dc8ea44ba520fb85bdd7ab7f0ceff6ee8c8957eef91d6540dc947d8c5f99"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 8381,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  },
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "resolvedCrossovers": 11,
+      "routesOverSuggestedBends": 2
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [
+        {
+          "left": {
+            "id": "kp-discover",
+            "from": "kinopoisk",
+            "to": "discover",
+            "label": "films",
+            "collectionIndex": 1,
+            "artifactIndex": 2
+          },
+          "right": {
+            "id": "tmdb-refresh",
+            "from": "tmdb",
+            "to": "refresh",
+            "label": "карточка RU",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "point": [
+            207.5,
+            281
+          ]
+        },
+        {
+          "left": {
+            "id": "shiki-discover",
+            "from": "shikimori",
+            "to": "discover",
+            "label": "animes",
+            "collectionIndex": 2,
+            "artifactIndex": 3
+          },
+          "right": {
+            "id": "tmdb-refresh",
+            "from": "tmdb",
+            "to": "refresh",
+            "label": "карточка RU",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "point": [
+            207.5,
+            277
+          ]
+        },
+        {
+          "left": {
+            "id": "shiki-discover",
+            "from": "shikimori",
+            "to": "discover",
+            "label": "animes",
+            "collectionIndex": 2,
+            "artifactIndex": 3
+          },
+          "right": {
+            "id": "kp-refresh",
+            "from": "kinopoisk",
+            "to": "refresh",
+            "label": "оценка КП",
+            "collectionIndex": 5,
+            "artifactIndex": 6
+          },
+          "point": [
+            185.25,
+            280
+          ]
+        },
+        {
+          "left": {
+            "id": "omdb-discover",
+            "from": "omdb",
+            "to": "discover",
+            "label": "s= classic",
+            "collectionIndex": 3,
+            "artifactIndex": 4
+          },
+          "right": {
+            "id": "tmdb-refresh",
+            "from": "tmdb",
+            "to": "refresh",
+            "label": "карточка RU",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "point": [
+            207.5,
+            289
+          ]
+        },
+        {
+          "left": {
+            "id": "omdb-discover",
+            "from": "omdb",
+            "to": "discover",
+            "label": "s= classic",
+            "collectionIndex": 3,
+            "artifactIndex": 4
+          },
+          "right": {
+            "id": "kp-refresh",
+            "from": "kinopoisk",
+            "to": "refresh",
+            "label": "оценка КП",
+            "collectionIndex": 5,
+            "artifactIndex": 6
+          },
+          "point": [
+            229.75,
+            289
+          ]
+        },
+        {
+          "left": {
+            "id": "omdb-discover",
+            "from": "omdb",
+            "to": "discover",
+            "label": "s= classic",
+            "collectionIndex": 3,
+            "artifactIndex": 4
+          },
+          "right": {
+            "id": "shiki-refresh",
+            "from": "shikimori",
+            "to": "refresh",
+            "label": "аниме",
+            "collectionIndex": 6,
+            "artifactIndex": 7
+          },
+          "point": [
+            185.25,
+            369
+          ]
+        },
+        {
+          "left": {
+            "id": "omdb-discover",
+            "from": "omdb",
+            "to": "discover",
+            "label": "s= classic",
+            "collectionIndex": 3,
+            "artifactIndex": 4
+          },
+          "right": {
+            "id": "shiki-extsearch",
+            "from": "shikimori",
+            "to": "extsearch",
+            "label": "аниме",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "point": [
+            185.25,
+            398
+          ]
+        },
+        {
+          "left": {
+            "id": "omdb-refresh",
+            "from": "omdb",
+            "to": "refresh",
+            "label": "рейтинги",
+            "collectionIndex": 7,
+            "artifactIndex": 8
+          },
+          "right": {
+            "id": "shiki-extsearch",
+            "from": "shikimori",
+            "to": "extsearch",
+            "label": "аниме",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "point": [
+            207.5,
+            499
+          ]
+        }
+      ],
+      "detours": [
+        {
+          "relationship": {
+            "id": "kp-discover",
+            "from": "kinopoisk",
+            "to": "discover",
+            "label": "films",
+            "collectionIndex": 1,
+            "artifactIndex": 2
+          },
+          "bends": 4,
+          "stretch": 1.302
+        },
+        {
+          "relationship": {
+            "id": "shiki-refresh",
+            "from": "shikimori",
+            "to": "refresh",
+            "label": "аниме",
+            "collectionIndex": 6,
+            "artifactIndex": 7
+          },
+          "bends": 4,
+          "stretch": 1.311
+        }
+      ],
+      "truncated": true
+    },
+    "repair": "Advisory only: this mode places or routes these relationships itself. Report them; do not remove relationships or meaning to reduce crossings."
+  }
+}

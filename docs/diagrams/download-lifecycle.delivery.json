@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "d92313c9-d0d0-4e00-a617-4f76f8bf4c7e",
+  "status": "current",
+  "command": "deliver",
+  "type": "lifecycle",
+  "input": "/home/olokreaz/develop/git/student/.archify/lifecycle-download-lifecycle-20261204/candidate.json",
+  "output": "/home/olokreaz/develop/git/student/it/docs/diagrams/download-lifecycle.html",
+  "specification": {
+    "sha256": "2b0865cf3fc5725ae3def3041bc45ed1ed9c292db92a7dacab46b3cd8ecb7485",
+    "bytes": 10118
+  },
+  "artifact": {
+    "sha256": "e2a35af0bb522d43a80a75128005fefe4d8d1810978cb503adb99b79100c0bc5",
+    "bytes": 974987
+  }
+}

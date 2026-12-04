@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "2b814e46-9f6c-4437-a0c0-c60ce1d90438",
+  "status": "current",
+  "command": "deliver",
+  "type": "sequence",
+  "input": "/home/olokreaz/develop/git/student/.archify/sequence-nnir-order-20261204-031933/candidate.json",
+  "output": "/home/olokreaz/develop/git/student/it/docs/diagrams/order-sequence.html",
+  "specification": {
+    "sha256": "70097c7caaf9c3f9750ac93c909e85199f6a78d5727ab51dfa15a62f7e716057",
+    "bytes": 9325
+  },
+  "artifact": {
+    "sha256": "cb3e28abbf7365fd94d21c893ff6fca7f0aacb35edcf15e9bce40823ddda5b1a",
+    "bytes": 974520
+  }
+}
