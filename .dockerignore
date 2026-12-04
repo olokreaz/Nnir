@@ -11,4 +11,7 @@ backend/__pycache__
 **/data.db*
 **/.git
 .gitignore
+# Секреты: единственный файл лежит вне репозитория; симлинк it/.env в контекст не тащим.
+.env
+secrets.env
 *.tar.xz

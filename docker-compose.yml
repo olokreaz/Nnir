@@ -76,7 +76,8 @@ services:
       dockerfile: backend/Dockerfile
     container_name: nnir-api
     env_file:
-      - ./backend/omdb.env
+      # Единственный файл секретов, лежит вне репозитория (it/.env — симлинк).
+      - ./.env
     # shikimori.one не резолвится через внешний DNS в этом окружении
     # (NXDOMAIN от 8.8.8.8/1.1.1.1 — сетевая фильтрация), а хост знает
     # Cloudflare-IP. Фиксируем их: аниме-поиск работает независимо от DNS.

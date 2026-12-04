@@ -22,9 +22,8 @@ backend/data.db-*
 
 # Служебный мобильный скриншот
 assets/img/.mobile-preview.png
-# Секрет OMDB (ключ вне репозитория)
-backend/omdb.env
-# Локальные настройки запуска (например NNIR_STREAMS_DIR=/mnt/video) — путь к диску не коммитим.
+# Секреты лежат вне репозитория: ../secrets.env, в it/ — симлинк .env.
+# Локальные настройки запуска тоже идут в .env (например NNIR_STREAMS_DIR=/mnt/video).
 .env
 
 # секреты разнесённого стенда (см. deploy/.env.example)

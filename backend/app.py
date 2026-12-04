@@ -56,10 +56,12 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 def _load_env_file(path: Path) -> None:
-    """Подхватить KEY=VALUE из backend/omdb.env при локальном запуске.
+    """Подхватить KEY=VALUE из файла секретов при локальном запуске.
 
-    В docker ключ приходит через env_file в compose; без этого локальный
-    `uvicorn app:app` молча работал бы без обогащения.
+    В docker переменные приходят через env_file в compose (`it/.env` — симлинк
+    на `../secrets.env`); без этого локальный `uvicorn app:app` молча работал бы
+    без обогащения. Сам файл секретов лежит вне репозитория и в образ не
+    копируется.
     """
     if not path.exists():
         return
@@ -71,7 +73,8 @@ def _load_env_file(path: Path) -> None:
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
-_load_env_file(BASE_DIR / "omdb.env")
+# it/backend -> it -> student/secrets.env. В контейнере переменные уже в env.
+_load_env_file(BASE_DIR.parent.parent / "secrets.env")
 
 OMDB_KEY = os.environ.get("NNIR_OMDB_KEY", "").strip()
 OMDB_TIMEOUT_S = 12
